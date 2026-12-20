@@ -1,0 +1,494 @@
+-- Copyright 2026 The form_urlencoded-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Escapes
+pub mod Lanes
+pub mod Reading
+pub mod Runs
+pub mod Values
+pub mod Writing
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Traits.Iterator use then_drains, yields_one_more
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.core.specs.Traits.Cmp use is_eq, list_eq, nat_cmp
+from Rattle.form_urlencoded.crate.needs use
+    read-decode-loop-rest-init-goal, read-decode-loop-rest-preserved-2-goal, read-decode-loop-rest-preserved-goal,
+    read-decode-returns-goal, read-decode-split_at-front-requires-goal, read-next_pair-returns-else-len-ge1-goal,
+    read-next_pair-returns-goal, read-next_pair-returns-then-separator-eq38-goal, read-text-returns-goal,
+    read-text-returns-then-not-eq-goal, read-value-returns-goal, read-with_replacements-loop-chunk-preserved-goal,
+    read-with_replacements-returns-goal, scan-impl-Stop-for-Changed-is_stop-returns-goal,
+    scan-impl-Stop-for-Changed-marks-returns-goal, scan-impl-Stop-for-Either-A-B-marks-returns-goal,
+    scan-run-bytes-preserved-goal, scan-run-groups-preserved-goal, scan-run-returns-clause-ends-goal,
+    serializer-add_names-loop-names-preserved-goal, serializer-add_names-returns-goal,
+    serializer-add_pairs-loop-pairs-preserved-goal, serializer-add_pairs-returns-goal,
+    serializer-impl-Serializer-a-T-clear-returns-clause-clears-goal,
+    serializer-impl-Serializer-a-T-for_suffix-as_mut_string-allowed-goal,
+    serializer-string-as_mut_string-allowed-goal, write-append-loop-rest-preserved-goal, write-append-returns-goal,
+    write-append_name-returns-goal, write-append_pair-returns-goal, write-changed-from_utf8_unchecked-requires-goal,
+    write-changed-returns-goal, write-next_piece-from_utf8_unchecked-requires-goal, write-next_piece-returns-goal
+from Rattle.form_urlencoded.crate.proofs.Lanes use changed_lanes, either_lanes, one_lane
+from Rattle.form_urlencoded.crate.proofs.Reading use
+    NoEscape, after_value, changed, equal_items, escape-decoded, front-decoded, has_value, invalid, mark-none,
+    mark-some, no_digits, no_tail, no_value, nothing_after, nothing_changes, other-decoded, run-end, run-none,
+    same_items, too_short, unchanged_text
+from Rattle.form_urlencoded.crate.proofs.Runs use all-pass, appended, byte-ends, byte-passes, group-passes, run-fits
+from Rattle.form_urlencoded.crate.proofs.Writing use
+    all_and_one, each_and_one, escape-utf8, escaped, folded_last, name-added, next-none, next-some, pair-added,
+    piece-joins, run-piece, run-utf8
+use Rattle.form_urlencoded.crate.proofs.Escapes as escapes
+use Rattle.form_urlencoded.crate.proofs.Values as values
+from Rattle.form_urlencoded.specs use
+    AreText, decode, is_either, read, serialize_bytes, spaced, text, utf8_text, with_name, with_pair
+from Rattle.form_urlencoded.specs.Steps use Each
+from Rattle.form_urlencoded.specs.Laws.Utf8 use mark, one_chunk, utf8_text-same
+from Rattle.std.contracts use string-String-read-Hidden
+from RattleGenerated.Prelude use Some
+from native.Bool use eqb
+from native.List use drop, replicate, take, take-append-drop
+from std.Bool use cond, false, true
+from std.List use List, append-nil, append_assoc, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+-- ---- Runs
+
+pub scan-impl-Stop-for-Changed-is_stop-returns {𝓁} : scan-impl-Stop-for-Changed-is_stop-returns-goal {𝓁}
+scan-impl-Stop-for-Changed-is_stop-returns known =
+    one_lane known.args.byte known.element-value.value known.element-value-2.value known.ranges.byte
+      known.element-value.is known.element-value-2.is
+
+pub scan-impl-Stop-for-Changed-marks-returns {𝓁} : scan-impl-Stop-for-Changed-marks-returns-goal {𝓁}
+scan-impl-Stop-for-Changed-marks-returns known =
+    changed_lanes known.args.group known.from_array.result known.splat.result known.bitand.result
+      known.swizzle_dyn-row.result known.from_array-2.result known.splat-2.result known.shr.result
+      known.swizzle_dyn-bit.result known.bitand-2.result known.splat-3.result _ known.ranges.group-length
+      known.ranges.group-lanes known.from_array.ensures.value known.splat.ensures.value known.bitand.ensures.value
+      known.swizzle_dyn-row.ensures.value known.from_array-2.ensures.value known.splat-2.ensures.value
+      known.shr.ensures.value known.swizzle_dyn-bit.ensures.value known.bitand-2.ensures.value
+      known.splat-3.ensures.value known.simd_eq.ensures.value
+
+pub scan-impl-Stop-for-Either-A-B-marks-returns {𝓁} : scan-impl-Stop-for-Either-A-B-marks-returns-goal {𝓁}
+scan-impl-Stop-for-Either-A-B-marks-returns generics known =
+    either_lanes generics.A generics.B known.args.group known.splat.result known.splat-2.result _ _ _
+      known.ranges.group-length
+      (known.splat.ensures.value ∙ ap (replicate 16) (omega known.ranges.generics-A)) known.simd_eq.ensures.value
+      (known.splat-2.ensures.value ∙ ap (replicate 16) (omega known.ranges.generics-B))
+      known.simd_eq-2.ensures.value known.bitor.ensures.value
+
+pub scan-run-groups-preserved {𝓁} : scan-run-groups-preserved-goal {𝓁}
+scan-run-groups-preserved generics known =
+    group-passes generics.S-Stop.stops known.args.bytes.now known.args.from known.groups.i known.from_slice.result
+      known.split_at.result.1.now _ known.first_set.result known.from_slice.ensures.value
+      known.split_at.ensures.rest known.marks.ensures.value known.first_set.ensures.first known.groups.invariant
+      known.i.result known.in-None.is known.i.is (omega (known.groups-test.is, known.len.ensures.value))
+
+pub scan-run-bytes-preserved {𝓁} : scan-run-bytes-preserved-goal {𝓁}
+scan-run-bytes-preserved generics known =
+    byte-passes generics.S-Stop.stops known.args.bytes.now known.args.from known.bytes.i known.i.result
+      known.element-bytes.value known.bytes.invariant known.element-bytes.is
+      (sym known.if-not-is_stop.is ∙ known.is_stop.ensures.value) known.i.is
+
+pub scan-run-returns-clause-ends {𝓁} : scan-run-returns-clause-ends-goal {𝓁}
+scan-run-returns-clause-ends generics known =
+    elim known.not-then-i-len.branch [
+      | inl way ↦
+        all-pass generics.S-Stop.stops known.args.bytes.now known.args.from known.bytes.i known.bytes.invariant
+          (omega (way.if-i-len.is, known.len-2.ensures.value))
+      | inr way ↦
+        byte-ends generics.S-Stop.stops known.args.bytes.now known.args.from known.bytes.i way.element-bytes.value
+          known.bytes.invariant way.element-bytes.is (sym way.if-not-is_stop.is ∙ way.is_stop.ensures.value)
+    ]
+
+-- ---- The first pair
+
+-- What is known of the input that doesn't start with a `&`
+pub read-next_pair-returns-else-len-ge1 {𝓁} : read-next_pair-returns-else-len-ge1-goal {𝓁}
+read-next_pair-returns-else-len-ge1 known =
+    no_tail known.args.input.now known.loop-input.input.now known.split_at-name.result.0.now
+      known.split_at-name.result.1.now known.run-end.result known.loop-input.invariant.0
+      known.loop-input.invariant.1 known.run-end.ensures.ends known.split_at-name.ensures.front
+      known.split_at-name.ensures.rest known.if-len-ge1-2.is
+      (grind only (known.is_empty.ensures.value, known.if-is_empty.is))
+
+pub read-next_pair-returns-then-separator-eq38 {𝓁} : read-next_pair-returns-then-separator-eq38-goal {𝓁}
+read-next_pair-returns-then-separator-eq38 known =
+    let input : List ℕ = known.loop-input.input.now in
+    let tail : List ℕ = known.split_at-name.result.1.now in
+    let rest : List ℕ = known.middle-rest-then-len-ge1.result.now in
+    let starts : tail ≡ 38 ∷ rest =
+      known.element-rest.starts ∙ (λ j. known.if-separator-eq38.is j ∷ known.middle-rest-then-len-ge1.ensures.rest j) in
+    elim known.not-then-len-ge1.branch [
+      | inl way ↦ absurd (grind only (known.is_empty.ensures.value, known.if-is_empty.is, way.if-len-ge1.is))
+      | inr way ↦
+        no_value known.args.input.now input known.split_at-name.result.0.now tail known.run-end.result
+          known.loop-input.invariant.0 known.loop-input.invariant.1 known.run-end.ensures.ends
+          known.split_at-name.ensures.front known.split_at-name.ensures.rest rest (drop 1 input)
+          way.element-input.value starts way.element-input.starts way.if-input-eq38.is
+    ]
+
+pub read-next_pair-returns {𝓁} : read-next_pair-returns-goal {𝓁}
+read-next_pair-returns known =
+    let input : List ℕ = known.loop-input.input.now in
+    let tail : List ℕ = known.split_at-name.result.1.now in
+    let after : List ℕ = known.middle-rest-then-len-ge1.result.now in
+    let separator : ℕ = known.element-rest.value in
+    let stops : is_either 38 61 separator ≡ true =
+      run-end (is_either 38 61) input (drop 1 tail) known.run-end.result separator known.run-end.ensures.ends
+        known.run-end.ensures.fits.1 (sym known.split_at-name.ensures.rest ∙ known.element-rest.starts) in
+    let is : separator ≡ 61 = grind_qf only (stops, known.if-separator-eq38.is) in
+    let starts : tail ≡ 61 ∷ after =
+      known.element-rest.starts ∙ (λ j. is j ∷ known.middle-rest-then-len-ge1.ensures.rest j) in
+    let value : List ℕ = known.split_at-value.result.0.now in
+    let last : List ℕ = known.split_at-value.result.1.now in
+    let cut_there =
+      has_value known.args.input.now input known.split_at-name.result.0.now tail known.run-end.result
+        known.loop-input.invariant.0 known.loop-input.invariant.1 known.run-end.ensures.ends
+        known.split_at-name.ensures.front known.split_at-name.ensures.rest after value
+        known.if-len-ge1-3.rest.now known.run-end-2.result starts known.run-end-2.ensures.ends
+        known.split_at-value.ensures.front in
+    elim known.if-len-ge1-3.branch [
+      | inl way ↦
+        cut_there
+          (inl
+            (after_value after last known.if-len-ge1-3.rest.now known.run-end-2.result known.run-end-2.ensures.ends
+              known.run-end-2.ensures.fits.1 known.split_at-value.ensures.rest way.if-len-ge1-3.is
+              (way.middle-rest-then-len-ge1-2.ensures.rest ∙ ap (λ it. it.now) (sym way.rest-is))))
+      | inr way ↦
+        let nothing : last ≡ [] = nothing_after last way.if-len-ge1-3.is in
+        cut_there
+          (inr (sym known.split_at-value.ensures.rest ∙ nothing, ap (λ it. it.now) way.rest-is ∙ nothing))
+    ]
+
+-- ---- What a name or a value stands for
+
+pub read-value-returns {𝓁} : read-value-returns-goal {𝓁}
+read-value-returns known = values.entry_is {𝓁} known.args.c known.element-value.value known.element-value.is
+
+pub read-decode-split_at-front-requires {𝓁} : read-decode-split_at-front-requires-goal {𝓁}
+read-decode-split_at-front-requires known =
+    omega (known.requires, run-fits (is_either 43 37) known.args.part.now)
+
+pub read-decode-loop-rest-init {𝓁} : read-decode-loop-rest-init-goal {𝓁}
+read-decode-loop-rest-init known =
+    let part : List ℕ = known.args.part.now in
+    let front : List ℕ = known.split_at-front.result.0.now in
+    let rest : List ℕ = known.split_at-front.result.1.now in
+    let none : Each (λ x. is_either 43 37 x ≡ false) front =
+      run-none (is_either 43 37) part front known.args.same (omega known.requires) known.split_at-front.ensures.front in
+    let whole : front ++ rest ≡ part =
+      (λ j. known.split_at-front.ensures.front j ++ known.split_at-front.ensures.rest j)
+      ∙ take-append-drop known.args.same part in
+      ap (λ it. it ++ decode (spaced rest))
+        (appended known.extend_from_slice.ensures.value
+          ∙ ap (λ it. it ++ front) known.with_capacity-bytes.ensures.value)
+      ∙ sym (front-decoded front rest none)
+      ∙ ap (λ it. decode (spaced it)) whole
+
+pub read-decode-loop-rest-preserved {𝓁} : read-decode-loop-rest-preserved-goal {𝓁}
+read-decode-loop-rest-preserved known =
+    let rest : List ℕ = known.loop-rest.rest.now in
+    let high : ℕ = known.element-rest-2.value in
+    let low : ℕ = known.element-rest-3.value in
+    let more : List ℕ = known.middle-after-then-len-ge2.result.now in
+    let starts : rest ≡ 37 ∷ high ∷ low ∷ more =
+      known.element-rest.starts
+      ∙ (λ j. known.if-c-eq37.is j ∷ known.middle-after.ensures.rest j)
+      ∙ ap (λ it. 37 ∷ it)
+          (known.element-rest-2.starts
+            ∙ ap (λ it. high ∷ it)
+                (known.element-rest-3.starts ∙ ap (λ it. low ∷ it) known.middle-after-then-len-ge2.ensures.rest)) in
+      ap (λ it. it ++ decode (spaced more)) known.push.ensures.value
+      ∙ escape-decoded known.loop-rest.bytes more (decode (spaced known.args.part.now)) high low known.value.result
+          known.value-then-len-ge2.result known.value.ensures.value known.value-then-len-ge2.ensures.value
+          known.if-high-lt16.is known.if-low-lt16.is
+          (ap (λ it. known.loop-rest.bytes ++ decode (spaced it)) (sym starts) ∙ known.loop-rest.invariant)
+
+pub read-decode-loop-rest-preserved-2 {𝓁} : read-decode-loop-rest-preserved-2-goal {𝓁}
+read-decode-loop-rest-preserved-2 known =
+    let c : ℕ = known.element-rest.value in
+    let after : List ℕ = known.middle-after.result.now in
+    let starts : known.loop-rest.rest.now ≡ c ∷ after =
+      known.element-rest.starts ∙ ap (λ it. c ∷ it) known.middle-after.ensures.rest in
+    let pushed : known.if-c-eq43.value ≡ cond (eqb c 43) 32 c =
+      elim known.if-c-eq43.branch [
+        | inl way ↦ way.value-is ∙ grind only way.if-c-eq43.is
+        | inr way ↦ way.value-is ∙ grind only way.if-c-eq43.is
+      ] in
+    let why : (¬ (c ≡ 37)) ⊎ ((c ≡ 37) × NoEscape after) =
+      elim known.if-c-eq37.branch [
+        | inl way ↦
+          inr
+            (way.if-c-eq37.is,
+            elim way.after-if-len-ge2.branch [
+              | inl found ↦
+                no_digits after (drop 2 after) found.element-rest-2.value found.element-rest-3.value
+                  (found.element-rest-2.starts ∙ ap (λ it. found.element-rest-2.value ∷ it) found.element-rest-3.starts)
+                  (elim found.not-then-high-lt16.branch [
+                    | inl big ↦ inl (omega (big.if-high-lt16.is, found.value.ensures.value))
+                    | inr big ↦ inr (omega (big.if-low-lt16.is, found.value-then-len-ge2.ensures.value))
+                  ])
+              | inr short ↦ too_short after short.if-len-ge2.is
+            ])
+        | inr way ↦ inl way.if-c-eq37.is
+      ] in
+      ap (λ it. it ++ decode (spaced after)) known.push-then-len-ge1.ensures.value
+      ∙ other-decoded known.loop-rest.bytes after (decode (spaced known.args.part.now)) c known.if-c-eq43.value pushed
+          why (ap (λ it. known.loop-rest.bytes ++ decode (spaced it)) (sym starts) ∙ known.loop-rest.invariant)
+
+pub read-decode-returns {𝓁} : read-decode-returns-goal {𝓁}
+read-decode-returns known =
+    let empty : known.loop-rest.rest.now ≡ [] = nothing_after known.loop-rest.rest.now known.if-len-ge1.is in
+      sym (append-nil known.loop-rest.bytes)
+      ∙ ap (λ it. known.loop-rest.bytes ++ decode (spaced it)) (sym empty)
+      ∙ known.loop-rest.invariant
+
+pub read-with_replacements-loop-chunk-preserved {𝓁} : read-with_replacements-loop-chunk-preserved-goal {𝓁}
+read-with_replacements-loop-chunk-preserved known =
+    let chunk = known.in-Some.field-0 in
+    let before : List ℕ = known.loop-chunk.chunk-iterator in
+    let after : List ℕ = known.borrow-next.new in
+    let step = rw known.in-Some.is at known.next.ensures.value in
+    let marked : known.if-not-is_empty.text ≡ known.borrow-push_str.new ++ mark chunk.invalid =
+      elim known.if-not-is_empty.branch [
+        | inl way ↦
+          way.text-is
+          ∙ way.push.ensures.value
+          ∙ ap (λ it. known.borrow-push_str.new ++ it)
+              (sym
+                (mark-some chunk.invalid
+                  (grind only (way.if-not-is_empty.is, known.is_empty.ensures.value, known.invalid.ensures.value))))
+        | inr way ↦
+          way.text-is
+          ∙ sym (append-nil known.borrow-push_str.new)
+          ∙ ap (λ it. known.borrow-push_str.new ++ it)
+              (sym
+                (mark-none chunk.invalid
+                  (grind only (way.if-not-is_empty.is, known.is_empty.ensures.value, known.invalid.ensures.value))))
+      ] in
+      ap (λ it. it ++ read [] after)
+        (marked
+          ∙ ap (λ it. it ++ mark chunk.invalid)
+              (known.push_str.ensures.value ∙ ap (λ it. known.loop-chunk.text ++ it) known.valid.ensures.value))
+      ∙ append_assoc (known.loop-chunk.text ++ chunk.valid) (mark chunk.invalid) (read [] after)
+      ∙ append_assoc known.loop-chunk.text chunk.valid (mark chunk.invalid ++ read [] after)
+      ∙ ap (λ it. known.loop-chunk.text ++ it)
+          (sym (append_assoc chunk.valid (mark chunk.invalid) (read [] after))
+            ∙ sym (one_chunk before chunk after step.lower))
+      ∙ known.loop-chunk.invariant
+
+pub read-with_replacements-returns {𝓁} : read-with_replacements-returns-goal {𝓁}
+read-with_replacements-returns known =
+    let step = rw known.in-None.is at known.next.ensures.value in
+      sym (append-nil known.loop-chunk.text)
+      ∙ ap (λ it. known.loop-chunk.text ++ read [] it) (sym step.lower.0)
+      ∙ known.loop-chunk.invariant
+
+pub read-text-returns-then-not-eq {𝓁} : read-text-returns-then-not-eq-goal {𝓁}
+read-text-returns-then-not-eq known =
+    let part : List ℕ = known.args.part.now in
+    let decoded : List ℕ = known.decode-bytes.result in
+    let is : decoded ≡ decode (spaced part) = known.decode-bytes.ensures.value in
+    let other : decode (spaced part) ≢ part =
+      λ same.
+        cc only
+          (sym known.if-not-eq.is
+            ∙ known.eq.ensures.value
+            ∙ (λ j. list_eq (λ x y. is_eq (nat_cmp x y)) ((known.as_slice.ensures.value ∙ is ∙ same) j) part)
+            ∙ equal_items part) in
+    elim known.match-from_utf8.branch [
+      | inl way ↦
+        let found = rw way.in-Ok.is at known.from_utf8.ensures.value in
+        rw way.value-is
+          (changed part other, found.1 ∙ sym (utf8_text-same decoded found.0) ∙ ap utf8_text is)
+      | inr way ↦
+        let kept = known.from_utf8.ensures.keeps way.in-Err.field-0 way.in-Err.is in
+        rw way.value-is
+          (changed part other,
+            way.with_replacements.ensures.value ∙ ap utf8_text (way.as_bytes.ensures.value ∙ kept ∙ is))
+    ]
+
+pub read-text-returns {𝓁} : read-text-returns-goal {𝓁}
+read-text-returns known =
+    let part : List ℕ = known.args.part.now in
+    let same : decode (spaced part) ≡ part =
+      elim known.if-i-len.branch [
+        | inl way ↦
+          sym way.decode-bytes.ensures.value
+          ∙ sym way.as_slice.ensures.value
+          ∙ same_items way.as_slice.result.now part (sym way.eq.ensures.value ∙ way.if-not-eq.is)
+        | inr way ↦
+          nothing_changes part known.run-i.result known.run-i.ensures.ends
+            (omega (way.if-i-len.is, known.len.ensures.value))
+      ] in
+    elim known.match-from_utf8-2.branch [
+      | inl way ↦
+        let found = rw way.in-Ok-from_utf8.is at known.from_utf8-2.ensures.value in
+        rw way.value-is (unchanged_text part same ∙ utf8_text-same part found.0, found.1)
+      | inr way ↦
+        let wrong = rw way.in-Err-from_utf8.is at known.from_utf8-2.ensures.value in
+        rw way.value-is
+          (invalid part same wrong, way.with_replacements-in-Err.ensures.value ∙ sym (unchanged_text part same))
+    ]
+
+-- ---- Writing
+
+pub write-changed-from_utf8_unchecked-requires {𝓁} : write-changed-from_utf8_unchecked-requires-goal {𝓁}
+write-changed-from_utf8_unchecked-requires known =
+    let byte : ℕ = known.args.byte in
+      escape-utf8 byte known.index.result.now known.ranges.byte
+        (escapes.entry_is {𝓁} byte known.from.result known.index.result.now known.ranges.byte known.from.is
+          known.index.ensures.value)
+        known.requires known.if-byte-eq32.is
+
+pub write-changed-returns {𝓁} : write-changed-returns-goal {𝓁}
+write-changed-returns known =
+    let byte : ℕ = known.args.byte in
+      known.from_utf8_unchecked.ensures.value
+      ∙ escapes.entry_is {𝓁} byte known.from.result known.index.result.now known.ranges.byte known.from.is
+          known.index.ensures.value
+      ∙ escaped byte known.requires known.if-byte-eq32.is
+
+pub write-next_piece-from_utf8_unchecked-requires {𝓁} : write-next_piece-from_utf8_unchecked-requires-goal {𝓁}
+write-next_piece-from_utf8_unchecked-requires known =
+    let bytes : List ℕ = known.args.bytes.now in
+      run-utf8 bytes (drop 1 bytes) known.element-bytes.value known.run.result known.element-bytes.starts
+        (sym known.is_stop.ensures.value ∙ known.if-is_stop.is) known.run.ensures.ends
+        known.split_at-piece.result.0.now known.split_at-piece.ensures.front
+
+pub write-next_piece-returns {𝓁} : write-next_piece-returns-goal {𝓁}
+write-next_piece-returns known =
+    let bytes : List ℕ = known.args.bytes.now in
+      run-piece bytes (drop 1 bytes) known.element-bytes.value known.run.result known.element-bytes.starts
+        (sym known.is_stop.ensures.value ∙ known.if-is_stop.is) known.run.ensures.ends
+        known.from_utf8_unchecked.result.now known.split_at-piece.result.1.now
+        (known.from_utf8_unchecked.ensures.value ∙ known.split_at-piece.ensures.front)
+        known.split_at-piece.ensures.rest
+
+pub write-append-loop-rest-preserved {𝓁} : write-append-loop-rest-preserved-goal {𝓁}
+write-append-loop-rest-preserved known =
+    let rest : List ℕ = known.loop-rest.rest.now in
+    let it = known.in-Some.field-0 in
+    let piece = next-some rest it known.next_piece.result known.in-Some.is known.next_piece.ensures.value in
+      ap (λ text. text ++ serialize_bytes it.1.now) known.push_str.ensures.value
+      ∙ append_assoc known.loop-rest.text it.0.now (serialize_bytes it.1.now)
+      ∙ ap (λ more. known.loop-rest.text ++ more) (piece-joins rest it.0.now it.1.now piece)
+      ∙ known.loop-rest.invariant
+
+pub write-append-returns {𝓁} : write-append-returns-goal {𝓁}
+write-append-returns known =
+    let rest : List ℕ = known.loop-rest.rest.now in
+    let empty : rest ≡ [] = next-none rest known.next_piece.result known.in-None.is known.next_piece.ensures.value in
+      known.end-text
+      ∙ sym (append-nil known.loop-rest.text)
+      ∙ ap (λ it. known.loop-rest.text ++ serialize_bytes it) (sym empty)
+      ∙ known.loop-rest.invariant
+
+pub write-append_name-returns {𝓁} : write-append_name-returns-goal {𝓁}
+write-append_name-returns known =
+    let old : List ℕ = known.args.text.old in
+      known.append.ensures.value
+      ∙ ap (λ it. known.if-len-start.text ++ serialize_bytes it) known.as_bytes.ensures.same
+      ∙ name-added old known.args.name.now known.if-len-start.text known.args.start
+          (elim known.if-len-start.branch [
+            | inl way ↦
+              inl (omega (way.if-len-start.is, known.len.ensures.value), way.text-is ∙ way.push.ensures.value)
+            | inr way ↦ inr (omega (way.if-len-start.is, known.len.ensures.value), way.text-is)
+          ])
+
+pub write-append_pair-returns {𝓁} : write-append_pair-returns-goal {𝓁}
+write-append_pair-returns known =
+    let old : List ℕ = known.args.text.old in
+    let start : ℕ = known.args.start in
+      known.append.ensures.value
+      ∙ (λ j. known.push.ensures.value j ++ serialize_bytes (known.as_bytes.ensures.same j))
+      ∙ ap (λ it. (it ++ [ 61 ]) ++ serialize_bytes known.args.value.now) known.append_name.ensures.value
+      ∙ pair-added (take start old) (drop start old) known.args.name.now known.args.value.now
+
+pub serializer-impl-Serializer-a-T-for_suffix-as_mut_string-allowed {𝓁}
+    : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄
+    → serializer-impl-Serializer-a-T-for_suffix-as_mut_string-allowed-goal {𝓁}
+serializer-impl-Serializer-a-T-for_suffix-as_mut_string-allowed generics known = λ panics. (_, panics)
+
+pub serializer-string-as_mut_string-allowed {𝓁}
+    : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → serializer-string-as_mut_string-allowed-goal {𝓁}
+serializer-string-as_mut_string-allowed generics known = λ panics. inr (_, panics)
+
+pub serializer-impl-Serializer-a-T-clear-returns-clause-clears {𝓁}
+    : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄
+    → serializer-impl-Serializer-a-T-clear-returns-clause-clears-goal {𝓁}
+serializer-impl-Serializer-a-T-clear-returns-clause-clears generics known =
+    let (it, some_are, was, put) = known.string.ensures.value in
+    let start : ℕ = known.fields_of-self.start_position in
+      (it,
+      ap (λ it. it.target) known.fields_of-self.is ∙ some_are,
+      put
+      ∙ ap (λ text. Some (generics.T-Target.put it text))
+          (known.truncate.ensures.value ∙ ap (take start) was
+            ∙ ap (λ n. take n (generics.T-Target.text it)) (sym (ap (λ it. it.start) known.fields_of-self.is))),
+      sym (ap (λ it. it.start) known.fields_of-self.is))
+
+pub serializer-add_pairs-loop-pairs-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄
+    → serializer-add_pairs-loop-pairs-preserved-goal {𝓁}
+serializer-add_pairs-loop-pairs-preserved generics known =
+    let gives = generics.I-Iterator.next_gives in
+    let (items, gave, added, are_all, texts, is) = known.loop-pairs.invariant in
+    let item = known.in-Some.field-0 in
+    let it : List ℕ × List ℕ = (known.as_pair-name.result.0.now, known.as_pair-name.result.1.now) in
+    let step =
+      subst (λ result. gives known.loop-pairs.pairs result known.borrow-next.new) known.in-Some.is
+        known.next.ensures.value in
+      (items ++ [ item ],
+      yields_one_more gives known.args.pairs items gave step,
+      added ++ [ it ],
+      all_and_one generics.I-Item-AsPair.is_pair items added item it are_all known.as_pair-name.ensures.value,
+      each_and_one AreText added it texts known.append_pair.ensures.are_text,
+      known.append_pair.ensures.value
+      ∙ ap (with_pair known.args.start it) is
+      ∙ sym (folded_last (λ text it. with_pair known.args.start it text) known.args.text.old added it))
+
+pub serializer-add_pairs-returns {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄
+    → serializer-add_pairs-returns-goal {𝓁}
+serializer-add_pairs-returns generics known =
+    let gives = generics.I-Iterator.next_gives in
+    let (items, gave, added, are_all, texts, is) = known.loop-pairs.invariant in
+    let step =
+      subst (λ result. gives known.loop-pairs.pairs result known.borrow-next.new) known.in-None.is
+        known.next.ensures.value in
+      (items, then_drains gives known.args.pairs items gave step, added, are_all, texts, known.end-text ∙ is)
+
+pub serializer-add_names-loop-names-preserved {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄
+    → serializer-add_names-loop-names-preserved-goal {𝓁}
+serializer-add_names-loop-names-preserved generics known =
+    let gives = generics.I-Iterator.next_gives in
+    let (items, gave, added, are_all, texts, is) = known.loop-names.invariant in
+    let item = known.in-Some.field-0 in
+    let it : List ℕ = known.as_ref.result.now in
+    let step =
+      subst (λ result. gives known.loop-names.names result known.borrow-next.new) known.in-Some.is
+        known.next.ensures.value in
+      (items ++ [ item ],
+      yields_one_more gives known.args.names items gave step,
+      added ++ [ it ],
+      all_and_one generics.I-Item-AsStr.as_ref_gives items added item it are_all known.as_ref.ensures.value,
+      each_and_one IsUtf8 added it texts known.append_name.ensures.is_text,
+      known.append_name.ensures.value
+      ∙ ap (with_name known.args.start it) is
+      ∙ sym (folded_last (λ text it. with_name known.args.start it text) known.args.text.old added it))
+
+pub serializer-add_names-returns {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄
+    → serializer-add_names-returns-goal {𝓁}
+serializer-add_names-returns generics known =
+    let gives = generics.I-Iterator.next_gives in
+    let (items, gave, added, are_all, texts, is) = known.loop-names.invariant in
+    let step =
+      subst (λ result. gives known.loop-names.names result known.borrow-next.new) known.in-None.is
+        known.next.ensures.value in
+      (items, then_drains gives known.args.names items gave step, added, are_all, texts, known.end-text ∙ is)

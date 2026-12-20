@@ -1,0 +1,352 @@
+-- Copyright 2026 The form_urlencoded-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What `utf8_text` does with valid text, and with the runs that Rattle's `utf8_chunks` finds.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_length, utf8_append, utf8_empty, utf8_encode
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsScalar, IsUtf8, encode, encode_all
+from Rattle.core.specs.Text.Utf8Chunks use Chunk, YieldsChunk
+from Rattle.core.specs.Text.Utf8Error use BeginsCharacter, IsErrorLen
+from Rattle.form_urlencoded.specs.Utf8 use
+    Fit, Neither, Start, Whole, first, fit, further, read, replacement, utf8_text
+from native.Bool use eqb, ltb
+from native.List use length, length-append, take, take_left, take_of_length-le
+from std.Bool use cond
+from std.List use List, append-nil, append_assoc, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The table and the encoding of RFC 3629, which Rattle's library has as `encode`. These laws are from
+-- utf8parse-rattle, by the same authors.
+
+-- The character that a whole one's bytes stand for, as table 3-6 of the Unicode standard has it.
+abbrev code : List ℕ → ℕ
+code [ a ] = a
+code [ a, b ] = (a - 0xc0) * 0x40 + (b - 0x80)
+code [ a, b, c ] = (a - 0xe0) * 0x1000 + (b - 0x80) * 0x40 + (c - 0x80)
+code [ a, b, c, d ] = (a - 0xf0) * 0x4_0000 + (b - 0x80) * 0x1000 + (c - 0x80) * 0x40 + (d - 0x80)
+code _ = 0
+
+pub encode-whole : (c : ℕ) → IsScalar c → fit (encode c) ≡ Whole
+encode-whole c is = grind_qf
+
+pub whole-encodes : (bytes : List ℕ) → fit bytes ≡ Whole → IsScalar (code bytes) × (encode (code bytes) ≡ bytes)
+whole-encodes [] is = absurd (grind_qf only is)
+whole-encodes [ a ] is = grind_qf
+whole-encodes [ a, b ] is = grind_qf
+whole-encodes [ a, b, c ] is = grind_qf
+whole-encodes [ a, b, c, d ] is = grind_qf
+whole-encodes (a ∷ b ∷ c ∷ d ∷ e ∷ rest) is = absurd (grind_qf only is)
+
+-- What can follow
+ending : List ℕ → List ℕ
+ending [ a ] =
+    cond (ltb a 0xe0) [ 0x80 ]
+      (cond (eqb a 0xe0) [ 0xa0, 0x80 ]
+        (cond (ltb a 0xf0) [ 0x80, 0x80 ] (cond (eqb a 0xf0) [ 0x90, 0x80, 0x80 ] [ 0x80, 0x80, 0x80 ])))
+ending [ a, _ ] = cond (ltb a 0xf0) [ 0x80 ] [ 0x80, 0x80 ]
+ending _ = [ 0x80 ]
+
+start-ends : (bytes : List ℕ) → bytes ≢ [] → fit bytes ≡ Start
+    → (fit (bytes ++ ending bytes) ≡ Whole) × (ending bytes ≢ [])
+unfolding ending
+start-ends [] some_are _ = absurd (some_are refl)
+start-ends [ a ] _ is = grind_qf
+start-ends [ a, b ] _ is = grind_qf
+start-ends [ a, b, c ] _ is = grind_qf
+start-ends [ a, b, c, d ] _ is = absurd (grind_qf only is)
+start-ends (a ∷ b ∷ c ∷ d ∷ e ∷ rest) _ is = absurd (grind_qf only is)
+
+-- The start of a character goes on.
+pub start-goes_on : (bytes : List ℕ) → fit bytes ≡ Start
+    → (c : ℕ) × (more : List ℕ) × IsScalar c × (encode c ≡ bytes ++ more) × (more ≢ [])
+start-goes_on [] _ = (0, [ 0 ], inl omega, refl, λ is. cc only is)
+start-goes_on (a ∷ rest) is =
+    let bytes = a ∷ rest in
+    let ends : (fit (bytes ++ ending bytes) ≡ Whole) × (ending bytes ≢ []) =
+      start-ends bytes (λ same. cc only same) is in
+    let whole = whole-encodes (bytes ++ ending bytes) ends.0 in
+    (code (bytes ++ ending bytes), ending bytes, whole.0, whole.1, ends.1)
+
+pub start-is : (bytes : List ℕ) (c : ℕ) (more : List ℕ) → IsScalar c → encode c ≡ bytes ++ more → more ≢ []
+    → fit bytes ≡ Start
+start-is bytes c [] _ _ some_are = absurd (some_are refl)
+start-is [] _ (_ ∷ _) _ _ _ = refl
+start-is [ a ] c (m ∷ more) is whole _ = grind_qf only (is, whole)
+start-is [ a, b ] c (m ∷ more) is whole _ = grind_qf only (is, whole)
+start-is [ a, b, d ] c (m ∷ more) is whole _ = grind_qf only (is, whole)
+start-is (a ∷ b ∷ d ∷ e ∷ bytes) c (m ∷ more) is whole _ =
+    absurd (omega only (ap length whole, length-append bytes (m ∷ more), (encode_length c).1))
+
+-- ---- Rattle's words for the same
+
+pub begins : (bytes : List ℕ) → BeginsCharacter bytes → (fit bytes ≡ Whole) ⊎ (fit bytes ≡ Start)
+begins bytes (c, [], is, whole) = inl (ap fit (sym (append-nil bytes) ∙ sym whole) ∙ encode-whole c is)
+begins bytes (c, m ∷ more, is, whole) = inr (start-is bytes c (m ∷ more) is whole (λ same. cc only same))
+
+pub start-begins : (bytes : List ℕ) → fit bytes ≡ Start → BeginsCharacter bytes
+start-begins bytes is = let it = start-goes_on bytes is in (it.0, it.1, it.2, it.3)
+
+pub whole-utf8 : (bytes : List ℕ) → fit bytes ≡ Whole → IsUtf8 bytes
+whole-utf8 bytes is =
+    let it = whole-encodes bytes is in subst IsUtf8 it.1 (utf8_encode (code bytes) it.0)
+
+-- What starts a character that isn't finished is made of such starts.
+start-front : (front back : List ℕ) → back ≢ [] → fit (front ++ back) ≡ Start → fit front ≡ Start
+start-front front [] some_are _ = absurd (some_are refl)
+start-front front (b ∷ back) _ is =
+    let it = start-goes_on (front ++ b ∷ back) is in
+      start-is front it.0 (b ∷ back ++ it.1) it.2 (it.3 ∙ append_assoc front (b ∷ back) it.1) (λ same. cc only same)
+
+-- ---- The decoder, some bytes at a time
+
+-- One more byte of a character that isn't finished
+waits_one : (pending : List ℕ) (byte : ℕ) (rest : List ℕ) → fit (pending ++ [ byte ]) ≡ Start
+    → read pending (byte ∷ rest) ≡ read (pending ++ [ byte ]) rest
+waits_one [] byte rest is = rw is refl
+waits_one (p ∷ ps) byte rest is = rw is refl
+
+waits : (pending more rest : List ℕ) → fit (pending ++ more) ≡ Start
+    → read pending (more ++ rest) ≡ read (pending ++ more) rest
+waits pending [] rest _ = ap (λ it. read it rest) (sym (append-nil pending))
+waits pending (byte ∷ more) rest is =
+    let moved : (pending ++ [ byte ]) ++ more ≡ pending ++ byte ∷ more = append_assoc pending [ byte ] more in
+      waits_one pending byte (more ++ rest) (here more (ap fit moved ∙ is))
+      ∙ waits (pending ++ [ byte ]) more rest (ap fit moved ∙ is)
+      ∙ ap (λ it. read it rest) moved
+  where
+    here : (more : List ℕ) → fit ((pending ++ [ byte ]) ++ more) ≡ Start → fit (pending ++ [ byte ]) ≡ Start
+    here [] is = ap fit (sym (append-nil (pending ++ [ byte ]))) ∙ is
+    here (m ∷ more) is = start-front (pending ++ [ byte ]) (m ∷ more) (λ same. cc only same) is
+
+completes : (pending : List ℕ) (byte : ℕ) (rest : List ℕ) → fit (pending ++ [ byte ]) ≡ Whole
+    → read pending (byte ∷ rest) ≡ (pending ++ [ byte ]) ++ read [] rest
+completes [] byte rest is = rw is refl
+completes (p ∷ ps) byte rest is = rw is (sym (append_assoc (p ∷ ps) [ byte ] (read [] rest)))
+
+-- The byte that can't go on the character is read again.
+breaks : (p : ℕ) (ps : List ℕ) (byte : ℕ) (rest : List ℕ) → fit (p ∷ ps ++ [ byte ]) ≡ Neither
+    → read (p ∷ ps) (byte ∷ rest) ≡ replacement ++ read [] (byte ∷ rest)
+breaks p ps byte rest is = rw is refl
+
+split_last : (byte : ℕ) (bytes : List ℕ) → (front : List ℕ) × (last : ℕ) × (byte ∷ bytes ≡ front ++ [ last ])
+split_last byte [] = ([], byte, refl)
+split_last byte (next ∷ bytes) =
+    let it = split_last next bytes in (byte ∷ it.0, it.1, ap (λ rest. byte ∷ rest) it.2)
+
+-- A whole character stays as it is.
+whole-same : (bytes rest : List ℕ) → fit bytes ≡ Whole → read [] (bytes ++ rest) ≡ bytes ++ read [] rest
+whole-same [] _ is = absurd (grind_qf only is)
+whole-same (byte ∷ bytes) rest is =
+    let it = split_last byte bytes in
+    let whole : fit (it.0 ++ [ it.1 ]) ≡ Whole = ap fit (sym it.2) ∙ is in
+    let encodes = whole-encodes (it.0 ++ [ it.1 ]) whole in
+    let starts : fit it.0 ≡ Start =
+      start-is it.0 (code (it.0 ++ [ it.1 ])) [ it.1 ] encodes.0 encodes.1 (λ same. cc only same) in
+      ap (λ all. read [] (all ++ rest)) it.2
+      ∙ ap (read []) (append_assoc it.0 [ it.1 ] rest)
+      ∙ waits [] it.0 (it.1 ∷ rest) starts
+      ∙ completes it.0 it.1 rest whole
+      ∙ ap (λ all. all ++ read [] rest) (sym it.2)
+
+-- So does all of a valid text, whatever comes after it.
+pub valid-same : (bytes rest : List ℕ) → IsUtf8 bytes → read [] (bytes ++ rest) ≡ bytes ++ read [] rest
+valid-same bytes rest (characters, scalars, is) =
+    subst (λ it. read [] (it ++ rest) ≡ it ++ read [] rest) (sym is) (each characters scalars)
+  where
+    each : (characters : List ℕ) → AreScalars characters
+        → read [] (encode_all characters ++ rest) ≡ encode_all characters ++ read [] rest
+    each [] _ = refl
+    each (c ∷ others) (here, later) =
+        ap (read []) (append_assoc (encode c) (encode_all others) rest)
+        ∙ whole-same (encode c) (encode_all others ++ rest) (encode-whole c here)
+        ∙ ap (λ it. encode c ++ it) (each others later)
+        ∙ sym (append_assoc (encode c) (encode_all others) (read [] rest))
+
+pub utf8_text-same : (bytes : List ℕ) → IsUtf8 bytes → utf8_text bytes ≡ bytes
+utf8_text-same bytes valid =
+    ap (read []) (sym (append-nil bytes)) ∙ valid-same bytes [] valid ∙ append-nil bytes
+
+first-valid : (byte : ℕ) (rest : List ℕ) (is : Fit) → fit [ byte ] ≡ is
+    → ((pending : List ℕ) → IsUtf8 (read pending rest))
+    → IsUtf8 (first is byte (λ before. read before rest))
+first-valid byte rest Whole is later = utf8_append (whole-utf8 [ byte ] is) (later [])
+first-valid byte rest Start _ later = later [ byte ]
+first-valid byte rest Neither _ later = utf8_append (whole-utf8 replacement refl) (later [])
+
+-- Whatever the bytes are, the text is valid.
+pub read-valid : (pending bytes : List ℕ) → IsUtf8 (read pending bytes)
+read-valid [] [] = utf8_empty
+read-valid (_ ∷ _) [] = whole-utf8 replacement refl
+read-valid [] (byte ∷ rest) = first-valid byte rest (fit [ byte ]) refl (λ before. read-valid before rest)
+read-valid (p ∷ ps) (byte ∷ rest) = go (fit (p ∷ ps ++ [ byte ])) refl (λ before. read-valid before rest)
+  where
+    go : (is : Fit) → fit (p ∷ ps ++ [ byte ]) ≡ is → ((pending : List ℕ) → IsUtf8 (read pending rest))
+        → IsUtf8 (further is (p ∷ ps) byte (λ before. read before rest))
+    go Whole is later =
+        subst IsUtf8 (append_assoc (p ∷ ps) [ byte ] (read [] rest))
+          (utf8_append (whole-utf8 (p ∷ ps ++ [ byte ]) is) (later []))
+    go Start _ later = later (p ∷ ps ++ [ byte ])
+    go Neither _ later =
+        utf8_append (whole-utf8 replacement refl) (first-valid byte rest (fit [ byte ]) refl later)
+
+-- ---- What the decoder changes
+
+-- How many ASCII characters there are, with each `+` as two
+abbrev pub weigh : ℕ → ℕ
+weigh c = cond (ltb c 128) (cond (eqb c 43) 2 1) 0
+
+abbrev pub weight : List ℕ → ℕ
+weight [] = 0
+weight (c ∷ rest) = weigh c + weight rest
+
+pub weight-append : (front back : List ℕ) → weight (front ++ back) ≡ weight front + weight back
+weight-append [] back = omega
+weight-append (c ∷ front) back =
+    step (weigh c) (weight (front ++ back)) (weight front) (weight back) (weight-append front back)
+  where
+    step : (c all front back : ℕ) → all ≡ front + back → c + all ≡ c + front + back
+    step c all front back is = omega only is
+
+-- The bytes of a character that isn't finished aren't ASCII characters.
+start-light : (bytes : List ℕ) → fit bytes ≡ Start → weight bytes ≡ 0
+start-light [] _ = refl
+start-light [ a ] is = grind_qf
+start-light [ a, b ] is = grind_qf
+start-light [ a, b, c ] is = grind_qf
+start-light [ a, b, c, d ] is = absurd (grind_qf only is)
+start-light (a ∷ b ∷ c ∷ d ∷ e ∷ rest) is = absurd (grind_qf only is)
+
+first-weight : (byte : ℕ) (rest : List ℕ) (is : Fit) → fit [ byte ] ≡ is
+    → ((pending : List ℕ) → weight pending ≡ 0 → weight (read pending rest) ≡ weight rest)
+    → weight (first is byte (λ before. read before rest)) ≡ weigh byte + weight rest
+first-weight byte rest Whole _ later = ap (λ n. weigh byte + n) (later [] refl)
+first-weight byte rest Start is later =
+    let light : weight [ byte ] ≡ 0 = start-light [ byte ] is in omega only (later [ byte ] light, light)
+first-weight byte rest Neither is later =
+    let light : weigh byte ≡ 0 = grind_qf only is in omega only (later [] refl, light)
+
+-- The decoder keeps the ASCII characters.
+pub read-weight : (pending bytes : List ℕ) → weight pending ≡ 0 → weight (read pending bytes) ≡ weight bytes
+read-weight [] [] _ = refl
+read-weight (_ ∷ _) [] _ = refl
+read-weight [] (byte ∷ rest) _ =
+    first-weight byte rest (fit [ byte ]) refl (λ before light. read-weight before rest light)
+read-weight (p ∷ ps) (byte ∷ rest) light =
+    go (fit (p ∷ ps ++ [ byte ])) refl (λ before light. read-weight before rest light)
+  where
+    go : (is : Fit) → fit (p ∷ ps ++ [ byte ]) ≡ is
+        → ((pending : List ℕ) → weight pending ≡ 0 → weight (read pending rest) ≡ weight rest)
+        → weight (further is (p ∷ ps) byte (λ before. read before rest)) ≡ weigh byte + weight rest
+    go Whole _ later = omega only (weight-append (p ∷ ps) (byte ∷ read [] rest), later [] refl, light)
+    go Start is later =
+        let light' : weight (p ∷ ps ++ [ byte ]) ≡ 0 = start-light (p ∷ ps ++ [ byte ]) is in
+          omega only (later (p ∷ ps ++ [ byte ]) light', light', weight-append (p ∷ ps) [ byte ])
+    go Neither _ later = omega only (first-weight byte rest (fit [ byte ]) refl later)
+
+pub utf8_text-weight : (bytes : List ℕ) → weight (utf8_text bytes) ≡ weight bytes
+utf8_text-weight bytes = read-weight [] bytes refl
+
+-- ---- Errors
+
+abbrev pub mark : (invalid : List ℕ) → List ℕ
+mark [] = []
+mark (_ ∷ _) = replacement
+
+-- What is wrong in one place gives one U+FFFD.
+one_fault : (bad after : List ℕ) → bad ≢ [] → ¬ (fit bad ≡ Whole) → IsErrorLen (bad ++ after) (some (length bad))
+    → read [] (bad ++ after) ≡ replacement ++ read [] after
+one_fault [] _ some_are _ _ = absurd (some_are refl)
+one_fault (b ∷ bs) after _ no_whole (_, _, how, ends) = go (fit (b ∷ bs)) refl
+  where
+    front : take (length (b ∷ bs)) (b ∷ bs ++ after) ≡ b ∷ bs
+    front = take_left (b ∷ bs) after
+    go : (is : Fit) → fit (b ∷ bs) ≡ is → read [] (b ∷ bs ++ after) ≡ replacement ++ read [] after
+    go Whole is = absurd (no_whole is)
+    go Start is = waits [] (b ∷ bs) after is ∙ stops after ends
+      where
+        stops : (after : List ℕ) → ¬ (BeginsCharacter (take (length (b ∷ bs) + 1) (b ∷ bs ++ after)))
+            → read (b ∷ bs) after ≡ replacement ++ read [] after
+        stops [] ends =
+            absurd (ends (subst BeginsCharacter (sym (all (b ∷ bs))) (start-begins (b ∷ bs) is)))
+          where
+            all : (bytes : List ℕ) → take (length bytes + 1) (bytes ++ []) ≡ bytes
+            all bytes = ap (take (length bytes + 1)) (append-nil bytes) ∙ take_of_length-le bytes omega
+        stops (next ∷ rest) ends = breaks b bs next rest (neither (fit (b ∷ bs ++ [ next ])) refl)
+          where
+            more : (bytes : List ℕ) → take (suc (length bytes)) (bytes ++ next ∷ rest) ≡ bytes ++ [ next ]
+            more [] = refl
+            more (c ∷ bytes) = ap (λ it. c ∷ it) (more bytes)
+            one_more : (bytes : List ℕ) → take (length bytes + 1) (bytes ++ next ∷ rest) ≡ bytes ++ [ next ]
+            one_more bytes =
+                ap (λ n. take n (bytes ++ next ∷ rest)) (plus_one (length bytes)) ∙ more bytes
+              where
+                plus_one : (n : ℕ) → n + 1 ≡ suc n
+                plus_one n = omega
+            no : ¬ (BeginsCharacter (b ∷ bs ++ [ next ]))
+            no it = ends (subst BeginsCharacter (sym (one_more (b ∷ bs))) it)
+            neither : (is : Fit) → fit (b ∷ bs ++ [ next ]) ≡ is → fit (b ∷ bs ++ [ next ]) ≡ Neither
+            neither Whole is =
+                let it = whole-encodes (b ∷ bs ++ [ next ]) is in
+                  absurd (no (code (b ∷ bs ++ [ next ]), [], it.0, it.1 ∙ sym (append-nil (b ∷ bs ++ [ next ]))))
+            neither Start is = absurd (no (start-begins (b ∷ bs ++ [ next ]) is))
+            neither Neither is = is
+    go Neither is = alone bs is how
+      where
+        alone : (bs : List ℕ) → fit (b ∷ bs) ≡ Neither
+            → (length (b ∷ bs) ≡ 1) ⊎ BeginsCharacter (take (length (b ∷ bs)) (b ∷ bs ++ after))
+            → read [] (b ∷ bs ++ after) ≡ replacement ++ read [] after
+        alone [] is _ = rw is refl
+        alone (c ∷ bs) _ (inl one) = absurd (omega only one)
+        alone (c ∷ bs) is (inr character) =
+            elim (begins (b ∷ c ∷ bs) (subst BeginsCharacter (take_left (b ∷ c ∷ bs) after) character)) [
+              | inl whole ↦ absurd (grind_qf only (is, whole))
+              | inr start ↦ absurd (grind_qf only (is, start))
+            ]
+
+-- So `utf8_chunks` gives the decoder's text: what is valid in a chunk, and then one U+FFFD if something isn't.
+pub one_chunk : (before : List ℕ) (chunk : Chunk) (after : List ℕ) → YieldsChunk before (some chunk) after
+    → read [] before ≡ chunk.valid ++ mark chunk.invalid ++ read [] after
+one_chunk before chunk after (_, splits, (_, valid, longest), fault) =
+    ap (read []) splits
+    ∙ valid-same chunk.valid (chunk.invalid ++ after) is_valid
+    ∙ ap (λ it. chunk.valid ++ it) (then chunk.invalid fault no_whole)
+    ∙ sym (append_assoc chunk.valid (mark chunk.invalid) (read [] after))
+  where
+    is_valid : IsUtf8 chunk.valid
+    is_valid =
+        subst IsUtf8 (ap (take (length chunk.valid)) splits ∙ take_left chunk.valid (chunk.invalid ++ after)) valid
+    -- A character there would belong to the valid part.
+    no_whole : chunk.invalid ≢ [] → ¬ (fit chunk.invalid ≡ Whole)
+    no_whole some_are is =
+        longest (length chunk.valid + length chunk.invalid) (omega only (some_length chunk.invalid some_are))
+          (omega only (ap length splits, length-append chunk.valid (chunk.invalid ++ after),
+            length-append chunk.invalid after))
+          (subst IsUtf8 (sym both) (utf8_append is_valid (whole-utf8 chunk.invalid is)))
+      where
+        some_length : (bytes : List ℕ) → bytes ≢ [] → 0 < length bytes
+        some_length [] some_are = absurd (some_are refl)
+        some_length (_ ∷ _) _ = omega
+        both : take (length chunk.valid + length chunk.invalid) before ≡ chunk.valid ++ chunk.invalid
+        both =
+            ap (λ n. take n before) (sym (length-append chunk.valid chunk.invalid))
+            ∙ ap (take (length (chunk.valid ++ chunk.invalid)))
+              (splits ∙ sym (append_assoc chunk.valid chunk.invalid after))
+            ∙ take_left (chunk.valid ++ chunk.invalid) after
+    then : (invalid : List ℕ)
+        → (IsErrorLen invalid none × (after ≡ [])) ⊎ IsErrorLen (invalid ++ after) (some (length invalid))
+        → (invalid ≢ [] → ¬ (fit invalid ≡ Whole))
+        → read [] (invalid ++ after) ≡ mark invalid ++ read [] after
+    then [] _ _ = refl
+    then (b ∷ bs) (inl (starts, ends)) unfinished =
+        elim (begins (b ∷ bs) starts) [
+          | inl whole ↦ absurd (unfinished (λ same. cc only same) whole)
+          | inr start ↦
+            waits [] (b ∷ bs) after start
+            ∙ ap (read (b ∷ bs)) ends
+            ∙ sym (ap (λ it. replacement ++ read [] it) ends)
+        ]
+    then (b ∷ bs) (inr fault) unfinished =
+        one_fault (b ∷ bs) after (λ same. cc only same) (unfinished (λ same. cc only same)) fault

@@ -1,0 +1,12 @@
+{
+  "name": "form_urlencoded-rattle",
+  "version": "0.1.0",
+  "description": "Use form_urlencoded-rattle, the syntax of HTML forms and query strings for Rattle: the parser and serializer of the URL standard, and what is written reads back, proved.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/form_urlencoded-rattle",
+  "repository": "https://github.com/jiayaoqijia/form_urlencoded-rattle"
+}

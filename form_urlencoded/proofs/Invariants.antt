@@ -1,0 +1,72 @@
+-- Copyright 2026 The form_urlencoded-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps, and why it ends.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from Rattle.core.specs.Traits.Iterator use Yields
+use Rattle.form_urlencoded.crate.given {𝓁} as asked_for
+from Rattle.form_urlencoded.crate.proofs.Runs use Reached
+from Rattle.form_urlencoded.specs use
+    AreAll, AreText, Each, IsUtf8, Pair, cut_all, decode, read, serialize_bytes, spaced, split, utf8_text,
+    with_names, with_pairs
+from Rattle.std.contracts use string-String-read-Hidden
+from native.List use length
+from std.List use List, [], ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub scan-run : (generics : _) → asked_for.scan-run-given generics
+scan-run generics = record {
+  groups = λ now. Reached generics.S-Stop.stops now.bytes.now now.from now.i;
+  groups-measure = λ now. length now.bytes - now.i;
+  bytes = λ now. Reached generics.S-Stop.stops now.bytes.now now.from now.i;
+  bytes-measure = λ now. length now.bytes - now.i;
+}
+
+-- A `&` at the start doesn't matter.
+abbrev pub read-next_pair : asked_for.read-next_pair-given
+read-next_pair = record {
+  loop-input = λ now.
+      (cut_all (split now.args.input.now) ≡ cut_all (split now.input.now))
+      × (length now.input.now ≤ length now.args.input.now);
+  loop-input-measure = λ now. length now.input;
+}
+
+abbrev pub read-decode : asked_for.read-decode-given
+read-decode = record {
+  loop-rest = λ now. now.bytes ++ decode (spaced now.rest.now) ≡ decode (spaced now.part.now);
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub read-with_replacements : asked_for.read-with_replacements-given
+read-with_replacements = record {
+  loop-chunk = λ now. now.text ++ read [] now.chunk-iterator ≡ utf8_text now.bytes.now;
+}
+
+abbrev pub write-append : asked_for.write-append-given
+write-append = record {
+  loop-rest = λ now.
+      now.text.old ++ serialize_bytes now.rest.now ≡ now.args.text.old ++ serialize_bytes now.bytes.now;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+-- The pairs that the iterator gave so far are written.
+abbrev pub serializer-add_pairs : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → (g : _)
+    → asked_for.serializer-add_pairs-given g
+serializer-add_pairs g = record {
+  loop-pairs = λ now.
+      (items : List g.I-Item.Value) × Yields g.I-Iterator.next_gives now.args.pairs items now.pairs
+      × (added : List Pair) × AreAll g.I-Item-AsPair.is_pair items added × Each AreText added
+      × (now.text.old ≡ with_pairs now.start added now.args.text.old);
+}
+
+abbrev pub serializer-add_names : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → (g : _)
+    → asked_for.serializer-add_names-given g
+serializer-add_names g = record {
+  loop-names = λ now.
+      (items : List g.I-Item.Value) × Yields g.I-Iterator.next_gives now.args.names items now.names
+      × (added : List (List ℕ)) × AreAll g.I-Item-AsStr.as_ref_gives items added × Each IsUtf8 added
+      × (now.text.old ≡ with_names now.start added now.args.text.old);
+}

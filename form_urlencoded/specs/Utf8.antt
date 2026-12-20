@@ -1,0 +1,87 @@
+-- Copyright 2026 The form_urlencoded-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Any bytes as text, as the decoder of the encoding standard reads them, https://encoding.spec.whatwg.org/#utf-8-decoder
+-- A text is the list of its bytes in UTF-8, so what is valid stays as it is.
+
+from Prim.Native.Nat use ℕ
+from native.Bool use leb
+from std.Bool use cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- ---- Which bytes are a character. This part is from utf8parse-rattle, by the same authors.
+
+-- The least and the greatest byte
+abbrev pub Range : Type 0
+Range = ℕ × ℕ
+
+abbrev pub tail : Range
+tail = (0x80, 0xbf)
+
+-- Table 3-7 of the Unicode standard
+abbrev pub table : List (List Range)
+table = [
+    [ (0x00, 0x7f) ],
+    [ (0xc2, 0xdf), tail ],
+    [ (0xe0, 0xe0), (0xa0, 0xbf), tail ],
+    [ (0xe1, 0xec), tail, tail ],
+    [ (0xed, 0xed), (0x80, 0x9f), tail ],
+    [ (0xee, 0xef), tail, tail ],
+    [ (0xf0, 0xf0), (0x90, 0xbf), tail, tail ],
+    [ (0xf1, 0xf3), tail, tail, tail ],
+    [ (0xf4, 0xf4), (0x80, 0x8f), tail, tail ]
+  ]
+
+-- Bytes are a whole character, or only the start of one, or neither.
+pub data Fit : Type 0 where
+  Whole : Fit
+  Start : Fit
+  Neither : Fit
+
+abbrev pub fit_row : List Range → List ℕ → Fit
+fit_row [] [] = Whole
+fit_row [] (_ ∷ _) = Neither
+fit_row (_ ∷ _) [] = Start
+fit_row (range ∷ ranges) (byte ∷ bytes) =
+    cond (leb range.0 byte && leb byte range.1) (fit_row ranges bytes) Neither
+
+abbrev pub or_else : Fit → Fit → Fit
+or_else Whole _ = Whole
+or_else Start _ = Start
+or_else Neither other = other
+
+abbrev pub fit_rows : List (List Range) → List ℕ → Fit
+fit_rows [] _ = Neither
+fit_rows (row ∷ rows) bytes = or_else (fit_row row bytes) (fit_rows rows bytes)
+
+abbrev pub fit : List ℕ → Fit
+fit = fit_rows table
+
+-- ---- The decoder
+
+-- U+FFFD, which takes the place of each error
+abbrev pub replacement : List ℕ
+replacement = [ 0xef, 0xbf, 0xbd ]
+
+-- The first byte of a character. `go` is what the bytes after it give, if these ones wait.
+abbrev pub first : Fit → (byte : ℕ) → (go : List ℕ → List ℕ) → List ℕ
+first Whole byte go = byte ∷ go []
+first Start byte go = go [ byte ]
+first Neither _ go = replacement ++ go []
+
+-- A further one. If it can't go on the character, that is an error, and the byte is read again as a first one.
+abbrev pub further : Fit → (pending : List ℕ) → (byte : ℕ) → (go : List ℕ → List ℕ) → List ℕ
+further Whole pending byte go = pending ++ byte ∷ go []
+further Start pending byte go = go (pending ++ [ byte ])
+further Neither _ byte go = replacement ++ first (fit [ byte ]) byte go
+
+-- `pending` are the bytes of a character that isn't finished yet. At the end that is an error too.
+abbrev pub read : (pending : List ℕ) → List ℕ → List ℕ
+read [] [] = []
+read (_ ∷ _) [] = replacement
+read [] (byte ∷ rest) = first (fit [ byte ]) byte (λ before. read before rest)
+read (p ∷ ps) (byte ∷ rest) = further (fit (p ∷ ps ++ [ byte ])) (p ∷ ps) byte (λ before. read before rest)
+
+-- "UTF-8 decode without BOM"
+abbrev pub utf8_text : List ℕ → List ℕ
+utf8_text = read []

@@ -1,0 +1,382 @@
+-- Copyright 2026 The form_urlencoded-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The first pair, and what a name or a value stands for.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_drop
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.core.specs.Traits.Cmp use is_eq, list_eq, nat_cmp
+from Rattle.form_urlencoded.crate.proofs.Runs use run-same, run-stops
+from Rattle.form_urlencoded.specs use
+    IsFirst, cut, cut_all, decode, is_either, is_escape, replacement, run, spaced, split, text, utf8_text, value
+from Rattle.form_urlencoded.specs.Laws.Form use
+    cut-name, cut-no_value, cut_all-append, cut_all-one, each-append, split-append, split-one
+from Rattle.form_urlencoded.specs.Steps use Each
+from Rattle.form_urlencoded.specs.Laws.Percent use decode-other
+from Rattle.form_urlencoded.specs.Laws.Utf8 use mark, read-valid, utf8_text-weight, weigh, weight
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, length, length-append, take, take-append-drop, take_of_length-le
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, append-nil, append_assoc, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The first pair
+
+-- Where a run ends
+pub run-none : (stops : ℕ → Bool) (input front : List ℕ) (n : ℕ) → n ≡ 0 + run stops (drop 0 input)
+    → front ≡ take n input → Each (λ x. stops x ≡ false) front
+run-none stops input front n is is_front =
+    subst (Each (λ x. stops x ≡ false))
+      (ap (λ n. take n input) (let it : run stops input ≡ n = omega only is in it) ∙ sym is_front)
+      (run-same stops input)
+
+pub run-end : (stops : ℕ → Bool) (input rest : List ℕ) (n c : ℕ) → n ≡ 0 + run stops (drop 0 input)
+    → n ≤ length input → drop n input ≡ c ∷ rest → stops c ≡ true
+run-end stops input rest n c is fits starts =
+    let here : get_elem? input n ≡ some c =
+      ap (get_elem? input) (let it : n ≡ n + 0 = omega in it)
+      ∙ sym (at_drop' input n) ∙ ap (λ it. get_elem? it 0) starts in
+    let below : n < length input =
+      omega only (ap length (sym (take-append-drop n input)), length-append (take n input) (drop n input),
+        ap length starts, size input n) in
+    let it : (x : ℕ) × (get_elem? input n ≡ some x) × (stops x ≡ true) = run-stops stops input 0 n is omega below in
+    ap stops (let same : c ≡ it.0 = cc only (here, it.1) in same) ∙ it.2
+  where
+    at_drop' : (list : List ℕ) (n : ℕ) → get_elem? (drop n list) 0 ≡ get_elem? list (n + 0)
+    at_drop' list n = at_drop list n ∙ ap (get_elem? list) (let it : n ≡ n + 0 = omega in it)
+    size : (list : List ℕ) (n : ℕ) → n ≤ length (take n list) ⊎ length list ≤ length (take n list)
+    size [] n = inr omega
+    size (_ ∷ _) zero = inl omega
+    size (x ∷ list) (suc n) = elim (size list n) [ inl all ↦ inl (omega only all) | inr all ↦ inr (omega only all) ]
+
+ands : (bytes : List ℕ) (b : ℕ) → Each (λ x. is_either 38 b x ≡ false) bytes → Each (λ c. eqb c 38 ≡ false) bytes
+ands [] b _ = tt
+ands (c ∷ bytes) b (here, later) = (grind_qf only here, ands bytes b later)
+
+equals : (bytes : List ℕ) → Each (λ x. is_either 38 61 x ≡ false) bytes → Each (λ c. eqb c 61 ≡ false) bytes
+equals [] _ = tt
+equals (c ∷ bytes) (here, later) = (grind_qf only here, equals bytes later)
+
+-- The part up to a `&` or to the end
+last_part : (part : List ℕ) → Each (λ c. eqb c 38 ≡ false) part → part ≢ [] → cut_all (split part) ≡ [ cut part ]
+last_part part none some_are = ap cut_all (split-one part none) ∙ cut_all-one part some_are
+
+first_part : (part rest : List ℕ) → Each (λ c. eqb c 38 ≡ false) part → part ≢ []
+    → cut_all (split (part ++ 38 ∷ rest)) ≡ cut part ∷ cut_all (split rest)
+first_part part rest none some_are =
+    ap (λ it. cut_all (split it)) (sym (append_assoc part [ 38 ] rest))
+    ∙ ap cut_all (split-append part rest)
+    ∙ cut_all-append (split part) (split rest)
+    ∙ ap (λ it. it ++ cut_all (split rest)) (last_part part none some_are)
+
+mod _ (whole input name tail : List ℕ) (n : ℕ) (so_far : cut_all (split whole) ≡ cut_all (split input))
+    (shorter : length input ≤ length whole) (is_n : n ≡ 0 + run (is_either 38 61) (drop 0 input))
+    (is_name : name ≡ take n input) (is_tail : tail ≡ drop n input) where
+  joined : name ++ tail ≡ input
+  joined = (λ j. is_name j ++ is_tail j) ∙ take-append-drop n input
+
+  no_stop : Each (λ x. is_either 38 61 x ≡ false) name
+  no_stop = run-none (is_either 38 61) input name n is_n is_name
+
+  not_both : (a b : List ℕ) (c : ℕ) → a ++ c ∷ b ≢ []
+  not_both [] b c same = cc only same
+  not_both (_ ∷ _) b c same = cc only same
+
+  pub no_tail : length tail < 1 → 0 < length input → IsFirst whole (name, []) []
+  no_tail none some_are =
+      let empty : tail ≡ [] = nil tail none in
+      let same : name ≡ input = sym (append-nil name) ∙ ap (λ it. name ++ it) (sym empty) ∙ joined in
+        (so_far
+        ∙ ap (λ it. cut_all (split it)) (sym same)
+        ∙ last_part name (ands name 61 no_stop) (λ is. omega only (ap length same, ap length is, some_are))
+        ∙ ap (λ it. [ it ]) (cut-no_value name (equals name no_stop)),
+        omega only (some_are, shorter))
+    where
+      nil : (list : List ℕ) → length list < 1 → list ≡ []
+      nil [] _ = refl
+      nil (_ ∷ _) some_are = absurd (omega only some_are)
+
+  pub no_value : (rest others : List ℕ) (c : ℕ) → tail ≡ 38 ∷ rest → input ≡ c ∷ others → ¬ (c ≡ 38)
+      → IsFirst whole (name, []) rest
+  no_value rest others c starts begins other =
+      let cut_there : name ++ 38 ∷ rest ≡ input = ap (λ it. name ++ it) (sym starts) ∙ joined in
+        (so_far
+        ∙ ap (λ it. cut_all (split it)) (sym cut_there)
+        ∙ first_part name rest (ands name 61 no_stop) (some_name name cut_there)
+        ∙ ap (λ it. it ∷ cut_all (split rest)) (cut-no_value name (equals name no_stop)),
+        omega only (shorter, ap length cut_there, length-append name (38 ∷ rest)))
+    where
+      some_name : (name : List ℕ) → name ++ 38 ∷ rest ≡ input → name ≢ []
+      some_name [] same _ = other (cc only (same, begins))
+      some_name (_ ∷ _) _ nil = cc only nil
+
+  pub has_value : (after value rest : List ℕ) (k : ℕ) → tail ≡ 61 ∷ after
+      → k ≡ 0 + run (is_either 38 38) (drop 0 after)
+      → value ≡ take k after
+      → (drop k after ≡ 38 ∷ rest) ⊎ ((drop k after ≡ []) × (rest ≡ []))
+      → IsFirst whole (name, value) rest
+  has_value after value rest k starts is_k is_value ends =
+      let parts : name ++ 61 ∷ (value ++ drop k after) ≡ input =
+        ap (λ it. name ++ 61 ∷ it) (ap (λ it. it ++ drop k after) is_value ∙ take-append-drop k after)
+        ∙ ap (λ it. name ++ it) (sym starts)
+        ∙ joined in
+      let none : Each (λ c. eqb c 38 ≡ false) (name ++ 61 ∷ value) =
+        each-append (λ c. eqb c 38 ≡ false) name (61 ∷ value) (ands name 61 no_stop)
+          (refl, ands value 38 (run-none (is_either 38 38) after value k is_k is_value)) in
+      let pair : cut (name ++ 61 ∷ value) ≡ (name, value) =
+        ap cut (sym (append_assoc name [ 61 ] value)) ∙ cut-name name value (equals name no_stop) in
+      elim ends [
+        | inl more ↦
+          let all : (name ++ 61 ∷ value) ++ 38 ∷ rest ≡ input =
+            append_assoc name (61 ∷ value) (38 ∷ rest)
+            ∙ ap (λ it. name ++ 61 ∷ (value ++ it)) (sym more)
+            ∙ parts in
+          (so_far
+            ∙ ap (λ it. cut_all (split it)) (sym all)
+            ∙ first_part (name ++ 61 ∷ value) rest none (not_both name value 61)
+            ∙ ap (λ it. it ∷ cut_all (split rest)) pair,
+            omega only (shorter, ap length all, length-append (name ++ 61 ∷ value) (38 ∷ rest)))
+        | inr (nothing, empty) ↦
+          let all : name ++ 61 ∷ value ≡ input =
+            ap (λ it. name ++ 61 ∷ it) (sym (append-nil value) ∙ ap (λ it. value ++ it) (sym nothing)) ∙ parts in
+          (so_far
+            ∙ ap (λ it. cut_all (split it)) (sym all)
+            ∙ last_part (name ++ 61 ∷ value) none (not_both name value 61)
+            ∙ (λ j. pair j ∷ cut_all (split ((sym empty) j))),
+            omega only (shorter, ap length all, length-append name (61 ∷ value), ap length empty))
+      ]
+
+-- What comes after a value
+pub after_value : (after last rest : List ℕ) (k : ℕ) → k ≡ 0 + run (is_either 38 38) (drop 0 after)
+    → k ≤ length after → last ≡ drop k after → 1 ≤ length last → drop 1 last ≡ rest → drop k after ≡ 38 ∷ rest
+after_value after [] rest k _ _ _ some_are _ = absurd (omega only some_are)
+after_value after (c ∷ last) rest k is_k fits is_last _ is_rest =
+    let stops : is_either 38 38 c ≡ true = run-end (is_either 38 38) after last k c is_k fits (sym is_last) in
+    let is : c ≡ 38 = grind_qf only stops in
+      sym is_last ∙ (λ j. is j ∷ is_rest j)
+
+pub nothing_after : (list : List ℕ) → length list < 1 → list ≡ []
+nothing_after [] _ = refl
+nothing_after (_ ∷ _) some_are = absurd (omega only some_are)
+
+-- ---- Decoding
+
+-- A `+` isn't a digit, and a space isn't one either.
+value-spaced : (c : ℕ) → value (cond (eqb c 43) 32 c) ≡ value c
+unfolding value
+value-spaced c = go (eqb c 43) refl
+  where
+    go : (b : Bool) → eqb c 43 ≡ b → value (cond b 32 c) ≡ value c
+    go true is = ap value (let it : 43 ≡ c = grind_qf only is in it)
+    go false _ = refl
+
+pub escape-decoded : (bytes rest whole : List ℕ) (high low h l : ℕ) → h ≡ value high → l ≡ value low → h < 16 → l < 16
+    → bytes ++ decode (spaced (37 ∷ high ∷ low ∷ rest)) ≡ whole
+    → (bytes ++ [ 16 * h + l ]) ++ decode (spaced rest) ≡ whole
+escape-decoded bytes rest whole high low h l is_high is_low high_fits low_fits so_far =
+    let one : value (cond (eqb high 43) 32 high) ≡ h = value-spaced high ∙ sym is_high in
+    let other : value (cond (eqb low 43) 32 low) ≡ l = value-spaced low ∙ sym is_low in
+    let fits : ltb h 16 ≡ true = grind only high_fits in
+    let fits' : ltb l 16 ≡ true = grind only low_fits in
+      append_assoc bytes [ 16 * h + l ] (decode (spaced rest))
+      ∙ ap (λ it. bytes ++ it)
+          (sym
+            (go (value (cond (eqb high 43) 32 high)) (value (cond (eqb low 43) 32 low))
+              (decode (cond (eqb high 43) 32 high ∷ cond (eqb low 43) 32 low ∷ spaced rest)) one other fits fits'))
+      ∙ so_far
+  where
+    go : (a b : ℕ) (missed : List ℕ) → a ≡ h → b ≡ l → ltb h 16 ≡ true → ltb l 16 ≡ true
+        → cond (ltb a 16 && ltb b 16) ((a * 16 + b) ∷ decode (spaced rest)) (37 ∷ missed)
+          ≡ (16 * h + l) ∷ decode (spaced rest)
+    go a b missed is_a is_b fits fits' =
+        rw (is_a, is_b, fits, fits')
+          (ap (λ it. it ∷ decode (spaced rest)) (let it : h * 16 + l ≡ 16 * h + l = omega in it))
+
+-- Why a `%` doesn't begin an escape
+abbrev pub NoEscape : List ℕ → Type 0
+NoEscape [] = Unit {0}
+NoEscape (_ ∷ []) = Unit {0}
+NoEscape (high ∷ low ∷ _) = (16 ≤ value high) ⊎ (16 ≤ value low)
+
+pub other-decoded : (bytes rest whole : List ℕ) (c new : ℕ) → new ≡ cond (eqb c 43) 32 c
+    → (¬ (c ≡ 37)) ⊎ ((c ≡ 37) × NoEscape rest)
+    → bytes ++ decode (spaced (c ∷ rest)) ≡ whole
+    → (bytes ++ [ new ]) ++ decode (spaced rest) ≡ whole
+other-decoded bytes rest whole c new is_new why so_far =
+    append_assoc bytes [ new ] (decode (spaced rest))
+    ∙ ap (λ it. bytes ++ it) (ap (λ it. it ∷ decode (spaced rest)) is_new ∙ sym (stays why))
+    ∙ so_far
+  where
+    no_escape : (rest : List ℕ) → NoEscape rest → decode (37 ∷ spaced rest) ≡ 37 ∷ decode (spaced rest)
+    no_escape [] _ = refl
+    no_escape (_ ∷ []) _ = refl
+    no_escape (high ∷ low ∷ rest) why =
+        ap
+          (λ b.
+            cond b
+              ((value (cond (eqb high 43) 32 high) * 16 + value (cond (eqb low 43) 32 low)) ∷ decode (spaced rest))
+              (37 ∷ decode (spaced (high ∷ low ∷ rest))))
+          (missed (value (cond (eqb high 43) 32 high)) (value (cond (eqb low 43) 32 low)) (value-spaced high)
+            (value-spaced low))
+      where
+        missed : (a b : ℕ) → a ≡ value high → b ≡ value low → (ltb a 16 && ltb b 16) ≡ false
+        missed a b is_a is_b =
+            elim why [
+              | inl big ↦ no_first (ltb a 16) (let it : ltb a 16 ≡ false = grind only (is_a, big) in it)
+              | inr big ↦ no_second (ltb a 16) (ltb b 16) (let it : ltb b 16 ≡ false = grind only (is_b, big) in it)
+            ]
+          where
+            no_first : (x : Bool) → x ≡ false → (x && ltb b 16) ≡ false
+            no_first x is = ap (λ x. x && ltb b 16) is
+            no_second : (x y : Bool) → y ≡ false → (x && y) ≡ false
+            no_second true y is = is
+            no_second false y _ = refl
+    stays : (¬ (c ≡ 37)) ⊎ ((c ≡ 37) × NoEscape rest)
+        → decode (spaced (c ∷ rest)) ≡ cond (eqb c 43) 32 c ∷ decode (spaced rest)
+    stays (inl other) =
+        decode-other (cond (eqb c 43) 32 c) (spaced rest) (go (eqb c 43))
+      where
+        go : (b : Bool) → eqb (cond b 32 c) 37 ≡ false
+        go true = refl
+        go false = grind only other
+    stays (inr (is, why)) =
+        subst (λ c. decode (spaced (c ∷ rest)) ≡ cond (eqb c 43) 32 c ∷ decode (spaced rest)) (sym is)
+          (no_escape rest why)
+
+pub no_digits : (after more : List ℕ) (high low : ℕ) → after ≡ high ∷ low ∷ more
+    → (16 ≤ value high) ⊎ (16 ≤ value low) → NoEscape after
+no_digits after more high low starts why = subst NoEscape (sym starts) why
+
+pub too_short : (after : List ℕ) → length after < 2 → NoEscape after
+too_short [] _ = tt
+too_short (_ ∷ []) _ = tt
+too_short (_ ∷ _ ∷ _) short = absurd (omega only short)
+
+-- The bytes before the first `+` or `%` stay.
+pub front-decoded : (front rest : List ℕ) → Each (λ x. is_either 43 37 x ≡ false) front
+    → decode (spaced (front ++ rest)) ≡ front ++ decode (spaced rest)
+front-decoded [] rest _ = refl
+front-decoded (c ∷ front) rest (here, later) =
+    let no_plus : eqb c 43 ≡ false = grind_qf only here in
+    let no_percent : eqb c 37 ≡ false = grind_qf only here in
+      ap (λ b. decode (cond b 32 c ∷ spaced (front ++ rest))) no_plus
+      ∙ decode-other c (spaced (front ++ rest)) no_percent
+      ∙ ap (λ it. c ∷ it) (front-decoded front rest later)
+
+pub nothing_changes : (part : List ℕ) (n : ℕ) → n ≡ 0 + run (is_either 43 37) (drop 0 part) → length part ≤ n
+    → decode (spaced part) ≡ part
+nothing_changes part n is all =
+    let none : Each (λ x. is_either 43 37 x ≡ false) part =
+      run-none (is_either 43 37) part part n is (sym (take_of_length-le part all)) in
+      ap (λ it. decode (spaced it)) (sym (append-nil part)) ∙ front-decoded part [] none ∙ append-nil part
+
+-- ---- What decoding changes
+
+weigh-most : (c : ℕ) → weigh c ≤ 2
+weigh-most c = grind_qf
+
+weigh-digit : (c : ℕ) → value c < 16 → weigh c ≡ 1
+unfolding value
+weigh-digit c small = grind_qf
+
+-- Either nothing changes, or there are fewer ASCII characters.
+abbrev Lighter : List ℕ → Type 0
+Lighter part = (decode (spaced part) ≡ part) ⊎ (weight (decode (spaced part)) < weight part)
+
+-- One character that doesn't begin an escape
+other-lighter : (c : ℕ) (rest : List ℕ) → decode (spaced (c ∷ rest)) ≡ cond (eqb c 43) 32 c ∷ decode (spaced rest)
+    → Lighter rest → Lighter (c ∷ rest)
+other-lighter c rest is later = go (eqb c 43) refl
+  where
+    go : (b : Bool) → eqb c 43 ≡ b → Lighter (c ∷ rest)
+    go true plus =
+        let heavy : weigh c ≡ 2 = grind_qf only plus in
+        let now : weight (decode (spaced (c ∷ rest))) ≡ 1 + weight (decode (spaced rest)) =
+          ap weight (is ∙ ap (λ b. cond b 32 c ∷ decode (spaced rest)) plus) in
+          inr
+            (elim later [
+              | inl same ↦ omega only (heavy, now, ap weight same)
+              | inr less ↦ omega only (heavy, now, less)
+            ])
+    go false no_plus =
+        let now : decode (spaced (c ∷ rest)) ≡ c ∷ decode (spaced rest) =
+          is ∙ ap (λ b. cond b 32 c ∷ decode (spaced rest)) no_plus in
+          elim later [
+            | inl same ↦ inl (now ∙ ap (λ it. c ∷ it) same)
+            | inr less ↦ inr (omega only (ap weight now, less))
+          ]
+
+lighter : (part : List ℕ) → Lighter part
+lighter [] = inl refl
+lighter (c ∷ []) = other-lighter c [] refl (inl refl)
+lighter (c ∷ d ∷ []) = other-lighter c [ d ] refl (lighter [ d ])
+lighter (c ∷ high ∷ low ∷ more) =
+    go (is_escape (as_read c) (as_read high) (as_read low)) refl (lighter (high ∷ low ∷ more)) (lighter more)
+  where
+    as_read : ℕ → ℕ
+    as_read c = cond (eqb c 43) 32 c
+    byte : ℕ
+    byte = value (as_read high) * 16 + value (as_read low)
+    both : (a b : ℕ) (x : Bool) → (x && (ltb a 16 && ltb b 16)) ≡ true → (a < 16) × (b < 16)
+    both a b x is = grind_qf only is
+    is_percent : (b : Bool) → eqb c 43 ≡ b → is_escape (cond b 32 c) (as_read high) (as_read low) ≡ true → weigh c ≡ 1
+    is_percent true _ clash = absurd (grind_qf only clash)
+    is_percent false _ is = grind_qf only is
+    go : (b : Bool) → is_escape (as_read c) (as_read high) (as_read low) ≡ b → Lighter (high ∷ low ∷ more)
+        → Lighter more → Lighter (c ∷ high ∷ low ∷ more)
+    go false is later _ =
+        other-lighter c (high ∷ low ∷ more)
+          (ap (λ b. cond b (byte ∷ decode (spaced more)) (as_read c ∷ decode (spaced (high ∷ low ∷ more)))) is) later
+    go true is _ after =
+        let now : weight (decode (spaced (c ∷ high ∷ low ∷ more))) ≡ weigh byte + weight (decode (spaced more)) =
+          ap
+            (λ b. weight (cond b (byte ∷ decode (spaced more)) (as_read c ∷ decode (spaced (high ∷ low ∷ more)))))
+            is in
+        let percent : weigh c ≡ 1 = is_percent (eqb c 43) refl is in
+        let digits = both (value (as_read high)) (value (as_read low)) (eqb (as_read c) 37) is in
+        let one : weigh high ≡ 1 = weigh-digit high (subst (λ v. v < 16) (value-spaced high) digits.0) in
+        let other : weigh low ≡ 1 = weigh-digit low (subst (λ v. v < 16) (value-spaced low) digits.1) in
+        let rest_is : weight (decode (spaced more)) ≤ weight more =
+          elim after [ inl same ↦ omega only (ap weight same) | inr less ↦ omega only less ] in
+          inr (omega only (now, percent, one, other, rest_is, weigh-most byte))
+
+-- So a part that decoding changes isn't its own text, even if it isn't UTF-8 then.
+pub changed : (part : List ℕ) → decode (spaced part) ≢ part → text part ≢ part
+changed part other same =
+    elim (lighter part) [
+      | inl is ↦ other is
+      | inr less ↦ omega only (less, utf8_text-weight (decode (spaced part)), ap weight same)
+    ]
+
+-- If it changes nothing, the text is the part exactly if that is UTF-8.
+pub unchanged_text : (part : List ℕ) → decode (spaced part) ≡ part → text part ≡ utf8_text part
+unchanged_text part same = ap utf8_text same
+
+pub invalid : (part : List ℕ) → decode (spaced part) ≡ part → ¬ (IsUtf8 part) → text part ≢ part
+invalid part same wrong is = wrong (subst IsUtf8 is (read-valid [] (decode (spaced part))))
+
+pub same_items : (a b : List ℕ) → list_eq (λ x y. is_eq (nat_cmp x y)) a b ≡ true → a ≡ b
+same_items [] [] _ = refl
+same_items [] (_ ∷ _) is = absurd (grind_qf only is)
+same_items (_ ∷ _) [] is = absurd (grind_qf only is)
+same_items (c ∷ a) (d ∷ b) is =
+    let both : (is_eq (nat_cmp c d) ≡ true) × (list_eq (λ x y. is_eq (nat_cmp x y)) a b ≡ true) = grind_qf only is in
+    let here : c ≡ d = grind_qf only (both.0) in
+      λ j. here j ∷ same_items a b both.1 j
+
+pub equal_items : (a : List ℕ) → list_eq (λ x y. is_eq (nat_cmp x y)) a a ≡ true
+equal_items [] = refl
+equal_items (c ∷ a) = let later = equal_items a in grind_qf only later
+
+-- ---- Replacements
+
+pub mark-some : (invalid : List ℕ) → ¬ (length invalid ≡ 0) → mark invalid ≡ replacement
+mark-some [] some_are = absurd (some_are refl)
+mark-some (_ ∷ _) _ = refl
+
+pub mark-none : (invalid : List ℕ) → length invalid ≡ 0 → mark invalid ≡ []
+mark-none [] _ = refl
+mark-none (_ ∷ _) none = absurd (omega only none)

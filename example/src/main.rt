@@ -1,0 +1,57 @@
+// Copyright 2026 The form_urlencoded-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Makes the query string of a search and reads it as a server does, with a proof that the server gets what was typed.
+
+#![targets("x86_64-linux")]
+
+use form_urlencoded::{Serializer, byte_serialize, parse};
+
+/// The query string that a browser sends for a search.
+#[total]
+fn search(words: &str, page: &str) -> String
+    ensures { result ≡ specs.serialize [ (specs.ascii "q", words.now), (specs.ascii "page", page.now) ] }
+    ensures are_text { specs.Each specs.AreText [ (specs.ascii "q", words.now), (specs.ascii "page", page.now) ] }
+{
+    let mut query = Serializer::new(String::new());
+    query.append_pair("q", words);
+    query.append_pair("page", page);
+    query.finish()
+}
+
+/// The fields that a server reads from a query string.
+#[total]
+fn fields(query: &str) -> Vec<(String, String)>
+    ensures { result ≡ specs.parse query.now }
+{
+    parse(query.as_bytes()).into_owned().collect()
+}
+
+/// What the server gets from a search. Whatever is typed, there are these two fields and no others: a `&` or a `=` in
+/// the words adds nothing.
+#[total]
+fn received(words: &str, page: &str) -> Vec<(String, String)>
+    ensures { result ≡ [ (specs.ascii "q", words.now), (specs.ascii "page", page.now) ] }
+{
+    fields(&search(words, page))
+}
+
+#[unconfined]
+fn main() {
+    let mut form = Serializer::new(String::new());
+    form.append_pair("foo", "bar & baz").append_pair("saison", "Été+hiver");
+    let text = form.finish();
+    assert!(text == "foo=bar+%26+baz&saison=%C3%89t%C3%A9%2Bhiver");
+    println!("{}", text);
+
+    for (name, value) in parse(b"foo=bar+%26+baz&saison=%C3%89t%C3%A9%2Bhiver&&x%zz=%ff") {
+        println!("{} is {}", name, value);
+    }
+
+    let pieces: String = byte_serialize(b"50% off").collect();
+    assert!(pieces == "50%25+off");
+
+    for words in ["red shoes", "shoes&page=9", "a=b&q=c"] {
+        println!("{:32} {:?}", search(words, "1"), received(words, "1"));
+    }
+}

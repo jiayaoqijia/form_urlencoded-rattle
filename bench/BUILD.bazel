@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "bench",
+    deps = [
+        "@rattle//library/std",
+        "//form_urlencoded:form_urlencoded",
+    ],
+    o3 = True,
+)

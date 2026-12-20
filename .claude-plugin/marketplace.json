@@ -1,0 +1,15 @@
+{
+  "name": "form_urlencoded-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use form_urlencoded-rattle, the syntax of HTML forms and query strings for Rattle: the parser and serializer of the URL standard, and what is written reads back, proved.",
+  "plugins": [
+    {
+      "name": "form_urlencoded-rattle",
+      "source": "./",
+      "description": "Use form_urlencoded-rattle, the syntax of HTML forms and query strings for Rattle: the parser and serializer of the URL standard, and what is written reads back, proved."
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+-- Copyright 2026 The form_urlencoded-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What decoding does with one escape and with one other character. These laws are from percent-encoding-rattle, by the
+-- same authors.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.form_urlencoded.specs.Percent use decode, digit, escape, value
+from native.Bool use eqb, ltb
+from std.Bool use false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use refl, ◌≡◌
+
+-- Every item is such a one.
+pub value-digit : (v : ℕ) → v < 16 → value (digit v) ≡ v
+unfolding digit value
+value-digit v small = grind_qf
+
+-- `%` and the digits of a byte decode to it.
+pub decode-escape : (byte : ℕ) (rest : List ℕ) → byte < 256 → decode (escape byte ++ rest) ≡ byte ∷ decode rest
+decode-escape byte rest small =
+    let high : value (digit (byte / 16)) ≡ byte / 16 = value-digit (byte / 16) (omega small) in
+    let low : value (digit (byte % 16)) ≡ byte % 16 = value-digit (byte % 16) omega in
+    let fits : ltb (byte / 16) 16 ≡ true = grind only small in
+    let fits' : ltb (byte % 16) 16 ≡ true = grind only in
+    let whole : byte / 16 * 16 + byte % 16 ≡ byte = omega in
+      rw (high, low, fits, fits', whole) refl
+
+-- Any other character decodes to itself.
+pub decode-other : (c : ℕ) (rest : List ℕ) → eqb c 37 ≡ false → decode (c ∷ rest) ≡ c ∷ decode rest
+decode-other c [] _ = refl
+decode-other c (d ∷ []) _ = refl
+decode-other c (high ∷ low ∷ rest) other = rw other refl
+
+-- A digit is a digit or a capital letter up to `F`.
+pub digit-is : (v : ℕ) → v < 16 → (48 ≤ digit v × digit v ≤ 57) ⊎ (65 ≤ digit v × digit v ≤ 70)
+unfolding digit
+digit-is v small = grind_qf

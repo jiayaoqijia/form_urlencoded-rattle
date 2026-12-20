@@ -1,0 +1,157 @@
+-- Copyright 2026 The form_urlencoded-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the iterators give at a time, and what the private functions promise.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Traits.Iterator use Lifted, Steps
+from Rattle.core.specs.Traits.Iterator.Ending use Remaining
+from Rattle.core.specs.Text.Str use IsBoundary
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.form_urlencoded.specs.Form use
+    Pair, add_name, add_pair, cut_all, is_unchanged, parse, serialize_bytes, split, text
+from Rattle.std.types use borrow-cow-Cow as Cow
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from native.List use drop, length, length-drop, take
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List, foldl, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use subst, sym, ◌≡◌
+
+-- ---- Parsing
+
+-- A name or a value as it is written in the form, and what it is as text. It's borrowed exactly if both are the same.
+abbrev pub IsText : (part : List ℕ) → Cow (RefValue (List ℕ)) (List ℕ) → Type 0
+IsText part (Cow.Borrowed it) = (text part ≡ part) × (it.now ≡ part)
+IsText part (Cow.Owned it) = ¬ (text part ≡ part) × (it ≡ text part)
+
+-- The pairs of `before` as they are written are this one and then those of `after`.
+abbrev pub IsFirst : (before : List ℕ) → Pair → (after : List ℕ) → Type 0
+IsFirst before pair after =
+    (cut_all (split before) ≡ pair ∷ cut_all (split after)) × (length after < length before)
+
+abbrev pub IsNextPair : List ℕ → Option (RefValue (List ℕ) × RefValue (List ℕ) × RefValue (List ℕ)) → Type 0
+IsNextPair input none = cut_all (split input) ≡ []
+IsNextPair input (some (name, value, rest)) = IsFirst input (name.now, value.now) rest.now
+
+abbrev pub YieldsPair : Steps {0} (List ℕ) (Cow (RefValue (List ℕ)) (List ℕ) × Cow (RefValue (List ℕ)) (List ℕ))
+YieldsPair before none after = (parse before ≡ []) × (after ≡ before)
+YieldsPair before (some item) after =
+    (pair : Pair) × IsFirst before pair after × IsText pair.0 item.0 × IsText pair.1 item.1
+
+abbrev pub YieldsOwned : Steps {0} (List ℕ) Pair
+YieldsOwned before none after = (parse before ≡ []) × (after ≡ before)
+YieldsOwned before (some item) after = (parse before ≡ item ∷ parse after) × (length after < length before)
+
+abbrev pub pairs_left {ℓ} : Remaining (Lifted {ℓ} YieldsPair)
+pairs_left = record {
+  at_most = λ it. length it;
+  shrinks = λ before item after step _. step.lower.1.1;
+}
+
+abbrev pub owned_left {ℓ} : Remaining (Lifted {ℓ} YieldsOwned)
+owned_left = record {
+  at_most = λ it. length it;
+  shrinks = λ before item after step _. step.lower.1;
+}
+
+-- ---- Runs of bytes
+
+-- How many bytes come before the first one that stops.
+abbrev pub run : (stops : ℕ → Bool) → List ℕ → ℕ
+run _ [] = 0
+run stops (byte ∷ rest) = cond (stops byte) 0 (suc (run stops rest))
+
+abbrev pub is_either : (a b : ℕ) → ℕ → Bool
+is_either a b byte = eqb byte a || eqb byte b
+
+abbrev pub is_changed : ℕ → Bool
+is_changed byte = not (is_unchanged byte)
+
+-- ---- Serializing
+
+-- How many bytes the next piece is for: one that changes, or all up to the next such one
+abbrev pub piece_length : List ℕ → ℕ
+piece_length [] = 0
+piece_length (byte ∷ rest) = cond (is_changed byte) 1 (suc (run is_changed rest))
+
+abbrev pub IsPiece : (before piece after : List ℕ) → Type 0
+IsPiece before piece after =
+    (0 < length before)
+    × (piece ≡ serialize_bytes (take (piece_length before) before))
+    × (after ≡ drop (piece_length before) before)
+
+abbrev pub IsNextPiece : List ℕ → Option (RefValue (List ℕ) × RefValue (List ℕ)) → Type 0
+IsNextPiece bytes none = bytes ≡ []
+IsNextPiece bytes (some (piece, rest)) = IsPiece bytes piece.now rest.now
+
+abbrev pub YieldsPiece : Steps {0} (List ℕ) (RefValue (List ℕ))
+YieldsPiece before none after = (before ≡ []) × (after ≡ before)
+YieldsPiece before (some piece) after = IsPiece before piece.now after
+
+pub piece-shortens : (before : List ℕ) → 0 < length before → length (drop (piece_length before) before) < length before
+piece-shortens [] some_are = absurd omega
+piece-shortens (byte ∷ rest) _ = go (is_changed byte)
+  where
+    go : (b : Bool) → length (drop (cond b 1 (suc (run is_changed rest))) (byte ∷ rest)) < suc (length rest)
+    go true = omega
+    go false = omega only (length-drop (run is_changed rest) rest)
+
+abbrev pub pieces_left {ℓ} : Remaining (Lifted {ℓ} YieldsPiece)
+pieces_left = record {
+  at_most = λ it. length it;
+  shrinks = λ before piece after step _.
+      subst (λ it. length it < length before) (sym step.lower.2) (piece-shortens before step.lower.0);
+}
+
+-- ---- A form that is being written
+
+-- Where it is written, or `none` after `finish`, and where it starts in the text
+pub record Writer (T : Type 0) : Type 0 where
+  pub target : Option T
+  pub start : ℕ
+
+abbrev pub IsFinished : {T : Type 0} → Writer T → Type 0
+IsFinished it = it.target ≡ none
+
+-- What adding does to a text in which a form starts there
+abbrev pub with_pair : (start : ℕ) → Pair → List ℕ → List ℕ
+with_pair start pair text = take start text ++ add_pair (drop start text) pair
+
+abbrev pub with_name : (start : ℕ) (name : List ℕ) → List ℕ → List ℕ
+with_name start name text = take start text ++ add_name (drop start text) name
+
+abbrev pub with_pairs : (start : ℕ) → List Pair → List ℕ → List ℕ
+with_pairs start pairs text = foldl (λ text pair. with_pair start pair text) text pairs
+
+abbrev pub with_names : (start : ℕ) → List (List ℕ) → List ℕ → List ℕ
+with_names start names text = foldl (λ text name. with_name start name text) text names
+
+-- The text becomes `change` of it.
+abbrev pub Writes : {T : Type 0} (text : T → List ℕ) (put : T → List ℕ → T) (change : List ℕ → List ℕ)
+    → (before after : Writer T) → Type 0
+Writes {T} text put change before after =
+    (target : T) × (before.target ≡ some target) × (after.target ≡ some (put target (change (text target))))
+    × (after.start ≡ before.start)
+
+-- It holds for every item.
+abbrev pub Each : {A : Type 0} → (A → Type 0) → List A → Type 0
+Each _ [] = Unit {0}
+Each Is (x ∷ rest) = Is x × Each Is rest
+
+-- As each `str` is
+abbrev pub AreText : Pair → Type 0
+AreText pair = IsUtf8 pair.0 × IsUtf8 pair.1
+
+-- The items stand for these, in order.
+abbrev pub AreAll : {A B : Type 0} (Is : A → B → Type 0) → List A → List B → Type 0
+AreAll Is [] [] = Unit {0}
+AreAll Is (item ∷ items) (it ∷ all) = Is item it × AreAll Is items all
+AreAll Is _ _ = ⊥
+
+-- The form doesn't start in the middle of a character.
+abbrev pub StartsCharacter : {T : Type 0} (text : T → List ℕ) → Writer T → Type 0
+StartsCharacter {T} text it =
+    (target : T) → it.target ≡ some target → length (text target) ≤ it.start ⊎ IsBoundary (text target) it.start

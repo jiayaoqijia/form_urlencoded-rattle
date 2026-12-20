@@ -1,0 +1,281 @@
+// Copyright 2026 The form_urlencoded-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Writing a form to the end of a text.
+
+use crate::write;
+use std::convert::AsRef;
+use std::iter::IntoIterator;
+use std::marker::{Model, PhantomData};
+
+/// Where a form is written: a `String`, or one that is lent.
+pub trait Target {
+    type Finished;
+
+    /// The text that it has.
+    ghost text: { Self → List ℕ };
+    /// The same with another text.
+    ghost put: { Self → List ℕ → Self };
+    ghost finish_gives: { Self → Self-Finished → Type 0 } = { λ _ _. ⊤ };
+
+    fn as_mut_string(&mut self) -> &mut String
+        ensures { (result.old ≡ text self.old) × (self.new ≡ put self.old result.new) };
+
+    fn finish(self) -> Self::Finished
+        ensures { finish_gives self result };
+}
+
+impl Target for String {
+    type Finished = String;
+
+    ghost text = { λ it. it };
+    ghost put = { λ _ text. text };
+    ghost finish_gives = { λ it done. done ≡ it };
+
+    #[inline]
+    #[never_panics]
+    fn as_mut_string(&mut self) -> &mut String {
+        self
+    }
+
+    #[inline]
+    #[never_panics]
+    fn finish(self) -> String {
+        self
+    }
+}
+
+impl<'a> Target for &'a mut String {
+    type Finished = &'a mut String;
+
+    ghost text = { λ it. it.old };
+    ghost put = { λ it text. record { old = text; new = it.new } };
+    ghost finish_gives = { λ it done. done ≡ it };
+
+    #[inline]
+    #[never_panics]
+    fn as_mut_string(&mut self) -> &mut String {
+        &mut **self
+    }
+
+    #[inline]
+    #[never_panics]
+    fn finish(self) -> &'a mut String {
+        self
+    }
+}
+
+/// A name and its value, or a reference to them.
+pub trait AsPair {
+    ghost is_pair: { Self → specs.Pair → Type 0 } = { λ _ _. ⊤ };
+
+    fn as_pair(&self) -> (&str, &str)
+        ensures { is_pair self.now (result.0.now, result.1.now) };
+}
+
+impl<K: AsRef<str>, V: AsRef<str>> AsPair for (K, V) {
+    ghost is_pair = { λ it pair. K-AsStr.as_ref_gives it.0 pair.0 × V-AsStr.as_ref_gives it.1 pair.1 };
+
+    #[inline]
+    fn as_pair(&self) -> (&str, &str) {
+        (self.0.as_ref(), self.1.as_ref())
+    }
+}
+
+impl<P: AsPair> AsPair for &P {
+    ghost is_pair = { λ it. P-AsPair.is_pair it.now };
+
+    #[inline]
+    fn as_pair(&self) -> (&str, &str) {
+        P::as_pair(&**self)
+    }
+}
+
+/// Writes names and values to the end of a text. A contract sees the target, or `None` after `finish`, and where the
+/// form starts.
+#[derive(Drop)]
+pub struct Serializer<'a, T: Target> {
+    place: Option<T>,
+    start_position: usize,
+    lifetime: PhantomData<&'a ()>,
+}
+
+impl<'a, T: Target> Model for Serializer<'a, T> {
+    ghost Value = { specs.Writer T };
+    ghost Serializer = { λ place start_position _. record { target = place; start = start_position } };
+}
+
+impl<'a, T: Target> Serializer<'a, T> {
+    /// If the target has a text already, the form goes on with that.
+    #[inline]
+    pub fn new(target: T) -> Serializer<'a, T>
+        ensures { result ≡ record { target = Some target; start = 0 } }
+    {
+        Serializer { place: Some(target), start_position: 0, lifetime: PhantomData }
+    }
+
+    /// The form starts at that place of the text, or at its end if that is sooner.
+    #[inline]
+    pub fn for_suffix(target: T, start_position: usize) -> Serializer<'a, T>
+        ensures {
+            let text = T-Target.text target in
+            result ≡ record { target = Some (T-Target.put target text); start = specs.min start_position (length text) }
+        }
+        total_if { (it : _) → T-Target.as_mut_string-total_if this-call it }
+        panics_only_if { (it : _) × T-Target.as_mut_string-allows this-call it panic }
+    {
+        let mut target = target;
+        let len = target.as_mut_string().len();
+        Serializer { place: Some(target), start_position: start_position.min(len), lifetime: PhantomData }
+    }
+
+    /// Removes the pairs, and what else is there from the start of the form on.
+    #[inline]
+    pub fn clear(&mut self) -> &mut Serializer<'a, T>
+        ensures same { result.new ≡ self.new }
+        ensures clears { specs.Writes T-Target.text T-Target.put (take self.old.start) self.old result.old }
+        total_if {
+            ¬ (specs.IsFinished self.old) × specs.StartsCharacter T-Target.text self.old
+            × ((it : _) → T-Target.as_mut_string-total_if this-call it)
+        }
+        panics_only_if {
+            specs.IsFinished self.old ⊎ ¬ (specs.StartsCharacter T-Target.text self.old)
+            ⊎ ((it : _) × T-Target.as_mut_string-allows this-call it panic)
+        }
+    {
+        let start = self.start_position;
+        string(&mut self.place).truncate(start);
+        self
+    }
+
+    /// Adds a name and its value.
+    #[inline]
+    pub fn append_pair(&mut self, name: &str, value: &str) -> &mut Serializer<'a, T>
+        ensures same { result.new ≡ self.new }
+        ensures adds {
+            specs.Writes T-Target.text T-Target.put (specs.with_pair self.old.start (name.now, value.now)) self.old
+              result.old
+        }
+        ensures are_text { specs.AreText (name.now, value.now) }
+        total_if { ¬ (specs.IsFinished self.old) × ((it : _) → T-Target.as_mut_string-total_if this-call it) }
+        panics_only_if { specs.IsFinished self.old ⊎ ((it : _) × T-Target.as_mut_string-allows this-call it panic) }
+    {
+        write::append_pair(string(&mut self.place), self.start_position, name, value);
+        self
+    }
+
+    /// Adds a name without a `=`. If it's empty, that isn't a pair for a parser.
+    #[inline]
+    pub fn append_key_only(&mut self, name: &str) -> &mut Serializer<'a, T>
+        ensures same { result.new ≡ self.new }
+        ensures adds {
+            specs.Writes T-Target.text T-Target.put (specs.with_name self.old.start name.now) self.old result.old
+        }
+        ensures is_text { specs.IsUtf8 name.now }
+        total_if { ¬ (specs.IsFinished self.old) × ((it : _) → T-Target.as_mut_string-total_if this-call it) }
+        panics_only_if { specs.IsFinished self.old ⊎ ((it : _) × T-Target.as_mut_string-allows this-call it panic) }
+    {
+        write::append_name(string(&mut self.place), self.start_position, name);
+        self
+    }
+
+    /// Adds what the iterator gives: names with their values, or references to such.
+    #[partial]
+    pub fn extend_pairs<I>(&mut self, pairs: I) -> &mut Serializer<'a, T>
+    where
+        I: IntoIterator + Drop,
+        I::IntoIter: Drop,
+        I::Item: AsPair + Drop,
+        ensures same { result.new ≡ self.new }
+        ensures adds {
+            (first : I-IntoIter) × I-IntoIterator.into_iter_gives pairs first
+            × (items : List I-Item) × specs.iter.Drains I-IntoIter-Iterator.next_gives first items
+            × (added : List specs.Pair) × specs.AreAll I-Item-AsPair.is_pair items added
+            × specs.Each specs.AreText added
+            × specs.Writes T-Target.text T-Target.put (specs.with_pairs self.old.start added) self.old result.old
+        }
+    {
+        let start = self.start_position;
+        add_pairs(string(&mut self.place), start, pairs.into_iter());
+        self
+    }
+
+    /// Adds the names that the iterator gives, without a `=`.
+    #[partial]
+    pub fn extend_keys_only<I>(&mut self, names: I) -> &mut Serializer<'a, T>
+    where
+        I: IntoIterator + Drop,
+        I::IntoIter: Drop,
+        I::Item: AsRef<str> + Drop,
+        ensures same { result.new ≡ self.new }
+        ensures adds {
+            (first : I-IntoIter) × I-IntoIterator.into_iter_gives names first
+            × (items : List I-Item) × specs.iter.Drains I-IntoIter-Iterator.next_gives first items
+            × (added : List (List ℕ)) × specs.AreAll I-Item-AsStr.as_ref_gives items added
+            × specs.Each specs.IsUtf8 added
+            × specs.Writes T-Target.text T-Target.put (specs.with_names self.old.start added) self.old result.old
+        }
+    {
+        let start = self.start_position;
+        add_names(string(&mut self.place), start, names.into_iter());
+        self
+    }
+
+    /// Gives the target back. After that, the other methods panic.
+    #[inline]
+    pub fn finish(&mut self) -> T::Finished
+        ensures {
+            (it : T) × (self.old.target ≡ Some it) × T-Target.finish_gives it result
+            × (self.new ≡ record { target = None; start = self.old.start })
+        }
+        total_if { ¬ (specs.IsFinished self.old) × ((it : T) → T-Target.finish-total_if this-call it) }
+        panics_only_if { specs.IsFinished self.old ⊎ ((it : T) × T-Target.finish-allows this-call it panic) }
+    {
+        self.place.take().expect("url::form_urlencoded::Serializer double finish").finish()
+    }
+}
+
+#[inline]
+fn string<T: Target>(place: &mut Option<T>) -> &mut String
+    ensures {
+        (it : T) × (place.old ≡ Some it) × (result.old ≡ T-Target.text it)
+        × (place.new ≡ Some (T-Target.put it result.new))
+    }
+    total_if { ¬ (place.old ≡ None) × ((it : _) → T-Target.as_mut_string-total_if this-call it) }
+    panics_only_if { place.old ≡ None ⊎ ((it : _) × T-Target.as_mut_string-allows this-call it panic) }
+{
+    place.as_mut().expect("url::form_urlencoded::Serializer finished").as_mut_string()
+}
+
+#[partial]
+fn add_pairs<I: Iterator + Drop>(text: &mut String, start: usize, mut pairs: I)
+where
+    I::Item: AsPair + Drop,
+    ensures {
+        (items : List I-Item) × specs.iter.Drains I-Iterator.next_gives pairs items
+        × (added : List specs.Pair) × specs.AreAll I-Item-AsPair.is_pair items added
+        × specs.Each specs.AreText added
+        × (text.new ≡ specs.with_pairs start added text.old)
+    }
+{
+    while let Some(pair) = pairs.next() {
+        let (name, value) = pair.as_pair();
+        write::append_pair(text, start, name, value);
+    }
+}
+
+#[partial]
+fn add_names<I: Iterator + Drop>(text: &mut String, start: usize, mut names: I)
+where
+    I::Item: AsRef<str> + Drop,
+    ensures {
+        (items : List I-Item) × specs.iter.Drains I-Iterator.next_gives names items
+        × (added : List (List ℕ)) × specs.AreAll I-Item-AsStr.as_ref_gives items added
+        × specs.Each specs.IsUtf8 added
+        × (text.new ≡ specs.with_names start added text.old)
+    }
+{
+    while let Some(name) = names.next() {
+        write::append_name(text, start, name.as_ref());
+    }
+}

@@ -1,0 +1,173 @@
+-- Copyright 2026 The form_urlencoded-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The pieces that are written.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Text.Characters use utf8_of_ascii
+from Rattle.core.specs.Text.Str use IsAscii
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.form_urlencoded.crate.proofs.Runs use run-same
+from Rattle.form_urlencoded.specs use
+    AreAll, IsNextPiece, IsPiece, add_name, add_pair, escape, is_changed, is_unchanged, piece_length, run,
+    separator, serialize_byte, serialize_bytes
+from Rattle.form_urlencoded.specs.Laws.Form use serialize-append, serialize-ascii
+from Rattle.form_urlencoded.specs.Steps use Each
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from native.List use drop, length, length-drop, take, take-append-drop
+from std.Bool use cond, false, true
+from std.List use List, append-nil, append_assoc, foldl, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+is_ascii : (text : List ℕ) → Each (λ c. c < 128) text → IsAscii text
+is_ascii [] _ i c below _ = absurd omega
+is_ascii (x ∷ rest) all zero c _ is = let same : x ≡ c = cc only is in omega (same, all.0)
+is_ascii (x ∷ rest) all (suc i) c below is = is_ascii rest all.1 i c omega is
+
+pub ascii-utf8 : (text : List ℕ) → Each (λ c. c < 128) text → IsUtf8 text
+ascii-utf8 text all = utf8_of_ascii text (is_ascii text all)
+
+-- ---- One byte
+
+pub escaped : (byte : ℕ) → is_unchanged byte ≡ false → ¬ (byte ≡ 32) → escape byte ≡ serialize_byte byte
+escaped byte changes other =
+    sym
+      (ap (λ b. cond b [ 43 ] (cond (is_unchanged byte) [ byte ] (escape byte)))
+          (let it : eqb byte 32 ≡ false = grind only other in it)
+        ∙ ap (λ b. cond b [ byte ] (escape byte)) changes)
+
+pub escape-utf8 : (byte : ℕ) (text : List ℕ) → byte < 256 → text ≡ escape byte → is_unchanged byte ≡ false
+    → ¬ (byte ≡ 32) → IsUtf8 text
+escape-utf8 byte text small is changes other =
+    ascii-utf8 text
+      (subst (Each (λ c. c < 128)) (append-nil (serialize_byte byte) ∙ sym (is ∙ escaped byte changes other))
+        (serialize-ascii [ byte ] (small, tt)))
+
+-- ---- A run
+
+stays : (byte : ℕ) → is_changed byte ≡ false → serialize_byte byte ≡ [ byte ]
+stays byte is =
+    let same : is_unchanged byte ≡ true = grind_qf only is in
+    let other : eqb byte 32 ≡ false = grind_qf only is in
+      ap (λ b. cond b [ 43 ] (cond (is_unchanged byte) [ byte ] (escape byte))) other
+      ∙ ap (λ b. cond b [ byte ] (escape byte)) same
+
+all_stay : (bytes : List ℕ) → Each (λ x. is_changed x ≡ false) bytes → serialize_bytes bytes ≡ bytes
+all_stay [] _ = refl
+all_stay (byte ∷ rest) (here, later) = λ j. stays byte here j ++ all_stay rest later j
+
+all_ascii : (bytes : List ℕ) → Each (λ x. is_changed x ≡ false) bytes → Each (λ c. c < 128) bytes
+all_ascii [] _ = tt
+all_ascii (byte ∷ rest) (here, later) = (grind_qf only here, all_ascii rest later)
+
+mod _ (bytes others : List ℕ) (byte n : ℕ) (starts : bytes ≡ byte ∷ others) (same : is_changed byte ≡ false)
+    (is_n : n ≡ 1 + run is_changed (drop 1 bytes)) where
+  more : 1 + run is_changed others ≡ suc (run is_changed others)
+  more = omega
+
+  size : n ≡ suc (run is_changed others)
+  size = is_n ∙ ap (λ it. 1 + run is_changed (drop 1 it)) starts ∙ more
+
+  front : take n bytes ≡ byte ∷ take (run is_changed others) others
+  front = (λ j. take (size j) (starts j))
+
+  each : Each (λ x. is_changed x ≡ false) (take n bytes)
+  each = subst (Each (λ x. is_changed x ≡ false)) (sym front) (same, run-same is_changed others)
+
+  pub run-utf8 : (piece : List ℕ) → piece ≡ take n bytes → IsUtf8 piece
+  run-utf8 piece is = ascii-utf8 piece (all_ascii piece (subst (Each (λ x. is_changed x ≡ false)) (sym is) each))
+
+  pub run-piece : (piece rest : List ℕ) → piece ≡ take n bytes → rest ≡ drop n bytes → IsPiece bytes piece rest
+  run-piece piece rest is_piece is_rest =
+      let whole : piece_length bytes ≡ n =
+        ap piece_length starts ∙ ap (λ b. cond b 1 (suc (run is_changed others))) same ∙ sym size in
+        (omega only (ap length starts),
+        is_piece ∙ sym (all_stay (take n bytes) each) ∙ ap (λ n. serialize_bytes (take n bytes)) (sym whole),
+        is_rest ∙ ap (λ n. drop n bytes) (sym whole))
+
+pub changed-piece : (bytes others piece rest : List ℕ) (byte : ℕ) → bytes ≡ byte ∷ others → is_changed byte ≡ true
+    → piece ≡ serialize_byte byte → rest ≡ drop 1 bytes → IsPiece bytes piece rest
+changed-piece bytes others piece rest byte starts changes is_piece is_rest =
+    let whole : piece_length bytes ≡ 1 =
+      ap piece_length starts ∙ ap (λ b. cond b 1 (suc (run is_changed others))) changes in
+      (omega only (ap length starts),
+      is_piece
+      ∙ sym (append-nil (serialize_byte byte))
+      ∙ ap (λ it. serialize_bytes (take 1 it)) (sym starts)
+      ∙ ap (λ n. serialize_bytes (take n bytes)) (sym whole),
+      is_rest ∙ ap (λ n. drop n bytes) (sym whole))
+
+-- ---- All pieces
+
+pub piece-joins : (bytes piece rest : List ℕ) → IsPiece bytes piece rest
+    → piece ++ serialize_bytes rest ≡ serialize_bytes bytes
+piece-joins bytes piece rest (_, is_piece, is_rest) =
+    let n = piece_length bytes in
+      (λ j. is_piece j ++ serialize_bytes (is_rest j))
+      ∙ sym (serialize-append (take n bytes) (drop n bytes))
+      ∙ ap serialize_bytes (take-append-drop n bytes)
+
+pub next-some : (bytes : List ℕ) (it : RefValue (List ℕ) × RefValue (List ℕ))
+    (result : Option (RefValue (List ℕ) × RefValue (List ℕ)))
+    → result ≡ some it → IsNextPiece bytes result → IsPiece bytes it.0.now it.1.now
+next-some bytes it result is next = subst (IsNextPiece bytes) is next
+
+pub next-none : (bytes : List ℕ) (result : Option (RefValue (List ℕ) × RefValue (List ℕ)))
+    → result ≡ none → IsNextPiece bytes result → bytes ≡ []
+next-none bytes result is next = subst (IsNextPiece bytes) is next
+
+-- ---- Names and pairs
+
+pub name-added : (old name text : List ℕ) (start : ℕ)
+    → ((start < length old) × (text ≡ old ++ [ 38 ])) ⊎ ((length old ≤ start) × (text ≡ old))
+    → text ++ serialize_bytes name ≡ take start old ++ add_name (drop start old) name
+name-added old name text start how =
+    ap (λ it. it ++ serialize_bytes name) (with_separator (drop start old) refl how)
+    ∙ append_assoc (take start old) (drop start old ++ separator (drop start old)) (serialize_bytes name)
+  where
+    whole : take start old ++ drop start old ≡ old
+    whole = take-append-drop start old
+    with_separator : (form : List ℕ) → drop start old ≡ form
+        → ((start < length old) × (text ≡ old ++ [ 38 ])) ⊎ ((length old ≤ start) × (text ≡ old))
+        → text ≡ take start old ++ (drop start old ++ separator (drop start old))
+    with_separator [] is (inl (more, _)) = absurd (omega only (ap length is, length-drop start old, more))
+    with_separator [] is (inr (_, same)) =
+        same
+        ∙ sym whole
+        ∙ ap (λ it. take start old ++ it) (sym (append-nil (drop start old)))
+        ∙ ap (λ it. take start old ++ (drop start old ++ separator it)) (sym is)
+    with_separator (c ∷ form) is (inl (_, added)) =
+        added
+        ∙ ap (λ it. it ++ [ 38 ]) (sym whole)
+        ∙ append_assoc (take start old) (drop start old) [ 38 ]
+        ∙ ap (λ it. take start old ++ (drop start old ++ separator it)) (sym is)
+    with_separator (c ∷ form) is (inr (less, _)) = absurd (omega only (ap length is, length-drop start old, less))
+
+pub pair-added : (front form name value : List ℕ)
+    → ((front ++ add_name form name) ++ [ 61 ]) ++ serialize_bytes value ≡ front ++ add_pair form (name, value)
+pair-added front form name value =
+    append_assoc (front ++ add_name form name) [ 61 ] (serialize_bytes value)
+    ∙ append_assoc front (add_name form name) ([ 61 ] ++ serialize_bytes value)
+    ∙ ap (λ it. front ++ it) (sym (append_assoc (add_name form name) [ 61 ] (serialize_bytes value)))
+
+-- ---- What an iterator gives
+
+pub all_and_one : {A B : Type 0} (Is : A → B → Type 0) (items : List A) (all : List B) (item : A) (it : B)
+    → AreAll Is items all → Is item it → AreAll Is (items ++ [ item ]) (all ++ [ it ])
+all_and_one Is [] [] item it _ last = (last, tt)
+all_and_one Is (x ∷ items) (y ∷ all) item it (here, later) last = (here, all_and_one Is items all item it later last)
+all_and_one Is [] (_ ∷ _) _ _ never _ = absurd never
+all_and_one Is (_ ∷ _) [] _ _ never _ = absurd never
+
+pub each_and_one : {A : Type 0} (Is : A → Type 0) (all : List A) (it : A) → Each Is all → Is it
+    → Each Is (all ++ [ it ])
+each_and_one Is [] it _ last = (last, tt)
+each_and_one Is (x ∷ all) it (here, later) last = (here, each_and_one Is all it later last)
+
+pub folded_last : {A : Type 0} (add : List ℕ → A → List ℕ) (text : List ℕ) (all : List A) (last : A)
+    → foldl add text (all ++ [ last ]) ≡ add (foldl add text all) last
+folded_last add text [] last = refl
+folded_last add text (it ∷ all) last = folded_last add (add text it) all last

@@ -1,0 +1,262 @@
+-- Copyright 2026 The form_urlencoded-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What is written is read back.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌<◌
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsScalar, IsUtf8, encode, encode_all
+from Rattle.form_urlencoded.specs.Form use
+    Pair, add_name, add_pair, cut, cut_all, is_unchanged, parse, put_first, serialize, serialize_byte,
+    serialize_bytes, spaced, split, text
+from Rattle.form_urlencoded.specs.Steps use AreText, Each
+from Rattle.form_urlencoded.specs.Laws.Percent use decode-escape, decode-other, digit-is
+from Rattle.form_urlencoded.specs.Laws.Utf8 use utf8_text-same
+from Rattle.form_urlencoded.specs.Percent use decode, digit, escape
+from Rattle.form_urlencoded.specs.Utf8 use utf8_text
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, append-nil, append_assoc, foldl, map, map-append, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Bytes
+
+abbrev pub AreBytes : List ℕ → Type 0
+AreBytes = Each (λ byte. byte < 256)
+
+pub each-append : (Is : ℕ → Type 0) (front back : List ℕ) → Each Is front → Each Is back → Each Is (front ++ back)
+each-append Is [] back _ later = later
+each-append Is (c ∷ front) back (here, there) later = (here, each-append Is front back there later)
+
+encode-bytes : (c : ℕ) → IsScalar c → AreBytes (encode c)
+encode-bytes c is = grind_qf
+
+pub utf8-bytes : (bytes : List ℕ) → IsUtf8 bytes → AreBytes bytes
+utf8-bytes bytes (characters, scalars, is) = subst AreBytes (sym is) (go characters scalars)
+  where
+    go : (characters : List ℕ) → AreScalars characters → AreBytes (encode_all characters)
+    go [] _ = tt
+    go (c ∷ rest) (here, later) =
+        each-append (λ byte. byte < 256) (encode c) (encode_all rest) (encode-bytes c here) (go rest later)
+
+-- ---- A name or a value
+
+-- How one byte is written: as `+`, as itself, or as `%` and two digits
+written : (byte : ℕ) (Is : List ℕ → Type 0) → (byte ≡ 32 → Is [ 43 ]) → (is_unchanged byte ≡ true → Is [ byte ])
+    → Is (escape byte) → Is (serialize_byte byte)
+written byte Is space same other = go (eqb byte 32) refl (is_unchanged byte) refl
+  where
+    go : (a : Bool) → eqb byte 32 ≡ a → (b : Bool) → is_unchanged byte ≡ b
+        → Is (cond a [ 43 ] (cond b [ byte ] (escape byte)))
+    go true is _ _ = space (grind_qf only is)
+    go false _ true is = same is
+    go false _ false _ = other
+
+decode-byte : (byte : ℕ) (rest : List ℕ) → byte < 256
+    → decode (spaced (serialize_byte byte ++ rest)) ≡ byte ∷ decode (spaced rest)
+decode-byte byte rest small =
+    written byte (λ it. decode (spaced (it ++ rest)) ≡ byte ∷ decode (spaced rest))
+      (λ is. decode-other 32 (spaced rest) refl ∙ ap (λ c. c ∷ decode (spaced rest)) (sym is))
+      (λ is.
+        let no_plus : eqb byte 43 ≡ false = grind_qf only is in
+        let no_percent : eqb byte 37 ≡ false = grind_qf only is in
+          ap (λ b. decode (cond b 32 byte ∷ spaced rest)) no_plus ∙ decode-other byte (spaced rest) no_percent)
+      (let high : eqb (digit (byte / 16)) 43 ≡ false = grind_qf only (digit-is (byte / 16) (omega small)) in
+       let low : eqb (digit (byte % 16)) 43 ≡ false = grind_qf only (digit-is (byte % 16) omega) in
+         (λ j. decode (37 ∷ cond (high j) 32 (digit (byte / 16)) ∷ cond (low j) 32 (digit (byte % 16)) ∷ spaced rest))
+         ∙ decode-escape byte (spaced rest) small)
+
+decode-serialize : (bytes : List ℕ) → AreBytes bytes → decode (spaced (serialize_bytes bytes)) ≡ bytes
+decode-serialize [] _ = refl
+decode-serialize (byte ∷ rest) (small, later) =
+    decode-byte byte (serialize_bytes rest) small ∙ ap (λ it. byte ∷ it) (decode-serialize rest later)
+
+-- So the text comes back, whatever characters it has.
+pub text-serialize : (bytes : List ℕ) → IsUtf8 bytes → text (serialize_bytes bytes) ≡ bytes
+text-serialize bytes valid =
+    ap utf8_text (decode-serialize bytes (utf8-bytes bytes valid)) ∙ utf8_text-same bytes valid
+
+-- What is written has no `&` and no `=`.
+abbrev pub IsApart : ℕ → Type 0
+IsApart c = (eqb c 38 ≡ false) × (eqb c 61 ≡ false)
+
+byte-apart : (byte : ℕ) → byte < 256 → Each IsApart (serialize_byte byte)
+byte-apart byte small =
+    written byte (Each IsApart) (λ _. ((refl, refl), tt)) (λ is. ((grind_qf only is, grind_qf only is), tt))
+      ((refl, refl), (apart (byte / 16) (omega small), (apart (byte % 16) omega, tt)))
+  where
+    apart : (v : ℕ) → v < 16 → IsApart (digit v)
+    apart v small = let it = digit-is v small in (grind_qf only it, grind_qf only it)
+
+pub serialize-append : (front back : List ℕ)
+    → serialize_bytes (front ++ back) ≡ serialize_bytes front ++ serialize_bytes back
+serialize-append [] back = refl
+serialize-append (byte ∷ front) back =
+    ap (λ it. serialize_byte byte ++ it) (serialize-append front back)
+    ∙ sym (append_assoc (serialize_byte byte) (serialize_bytes front) (serialize_bytes back))
+
+pub serialize-apart : (bytes : List ℕ) → AreBytes bytes → Each IsApart (serialize_bytes bytes)
+serialize-apart [] _ = tt
+serialize-apart (byte ∷ rest) (small, later) =
+    each-append IsApart (serialize_byte byte) (serialize_bytes rest) (byte-apart byte small)
+      (serialize-apart rest later)
+
+-- It is ASCII too.
+byte-ascii : (byte : ℕ) → byte < 256 → Each (λ c. c < 128) (serialize_byte byte)
+byte-ascii byte small =
+    written byte (Each (λ c. c < 128)) (λ _. (omega, tt)) (λ is. (grind_qf only is, tt))
+      (omega, (omega only (digit-is (byte / 16) (omega small)), (omega only (digit-is (byte % 16) omega), tt)))
+
+pub serialize-ascii : (bytes : List ℕ) → AreBytes bytes → Each (λ c. c < 128) (serialize_bytes bytes)
+serialize-ascii [] _ = tt
+serialize-ascii (byte ∷ rest) (small, later) =
+    each-append (λ c. c < 128) (serialize_byte byte) (serialize_bytes rest) (byte-ascii byte small)
+      (serialize-ascii rest later)
+
+-- ---- The parts of a form
+
+split-some : (input : List ℕ) → (part : List ℕ) × (parts : List (List ℕ)) × (split input ≡ part ∷ parts)
+split-some [] = ([], [], refl)
+split-some (c ∷ rest) = go (eqb c 38) (split-some rest)
+  where
+    go : (b : Bool) → (part : List ℕ) × (parts : List (List ℕ)) × (split rest ≡ part ∷ parts)
+        → (part : List ℕ) × (parts : List (List ℕ))
+        × (cond b ([] ∷ split rest) (put_first c (split rest)) ≡ part ∷ parts)
+    go true _ = ([], split rest, refl)
+    go false it = (c ∷ it.0, it.1, ap (put_first c) it.2)
+
+-- A `&` between two forms gives the parts of both.
+pub split-append : (front back : List ℕ) → split (front ++ [ 38 ] ++ back) ≡ split front ++ split back
+split-append [] back = refl
+split-append (c ∷ front) back =
+    ap (λ it. cond (eqb c 38) ([] ∷ it) (put_first c it)) (split-append front back) ∙ go (eqb c 38) (split-some front)
+  where
+    go : (b : Bool) → (part : List ℕ) × (parts : List (List ℕ)) × (split front ≡ part ∷ parts)
+        → cond b ([] ∷ split front ++ split back) (put_first c (split front ++ split back))
+          ≡ cond b ([] ∷ split front) (put_first c (split front)) ++ split back
+    go true _ = refl
+    go false it =
+        ap (λ front. put_first c (front ++ split back)) it.2
+        ∙ sym (ap (λ front. put_first c front ++ split back) it.2)
+
+-- Without a `&` there is one part.
+pub split-one : (part : List ℕ) → Each (λ c. eqb c 38 ≡ false) part → split part ≡ [ part ]
+split-one [] _ = refl
+split-one (c ∷ rest) (here, later) = rw here (ap (put_first c) (split-one rest later))
+
+pub cut_all-append : (front back : List (List ℕ)) → cut_all (front ++ back) ≡ cut_all front ++ cut_all back
+cut_all-append [] back = refl
+cut_all-append ([] ∷ front) back = cut_all-append front back
+cut_all-append ((c ∷ part) ∷ front) back = ap (λ it. cut (c ∷ part) ∷ it) (cut_all-append front back)
+
+pub cut_all-one : (part : List ℕ) → part ≢ [] → cut_all [ part ] ≡ [ cut part ]
+cut_all-one [] some_are = absurd (some_are refl)
+cut_all-one (c ∷ part) _ = refl
+
+pub cut-name : (name value : List ℕ) → Each (λ c. eqb c 61 ≡ false) name → cut (name ++ [ 61 ] ++ value) ≡ (name, value)
+cut-name [] value _ = refl
+cut-name (c ∷ name) value (here, later) =
+    rw here (ap (λ it. (c ∷ it.0, it.1)) (cut-name name value later))
+
+pub cut-no_value : (name : List ℕ) → Each (λ c. eqb c 61 ≡ false) name → cut name ≡ (name, [])
+cut-no_value [] _ = refl
+cut-no_value (c ∷ name) (here, later) = rw here (ap (λ it. (c ∷ it.0, it.1)) (cut-no_value name later))
+
+-- The pairs of two forms with a `&` between them
+pub parse-append : (front back : List ℕ) → parse (front ++ [ 38 ] ++ back) ≡ parse front ++ parse back
+parse-append front back =
+    ap (λ parts. map as_text (cut_all parts)) (split-append front back)
+    ∙ ap (map as_text) (cut_all-append (split front) (split back))
+    ∙ map-append as_text (cut_all (split front)) (cut_all (split back))
+  where
+    as_text : Pair → Pair
+    as_text pair = (text pair.0, text pair.1)
+
+-- ---- Pairs
+
+no_ands : (part : List ℕ) → Each IsApart part → Each (λ c. eqb c 38 ≡ false) part
+no_ands [] _ = tt
+no_ands (c ∷ part) (here, later) = (here.0, no_ands part later)
+
+no_equals : (part : List ℕ) → Each IsApart part → Each (λ c. eqb c 61 ≡ false) part
+no_equals [] _ = tt
+no_equals (c ∷ part) (here, later) = (here.1, no_equals part later)
+
+one_pair : (pair : Pair) → AreText pair → parse (serialize_bytes pair.0 ++ [ 61 ] ++ serialize_bytes pair.1) ≡ [ pair ]
+one_pair pair (name, value) =
+    ap (λ parts. map as_text (cut_all parts)) (split-one all no_and)
+    ∙ ap (map as_text) (cut_all-one all (some (serialize_bytes pair.0)))
+    ∙ ap (λ it. [ as_text it ]) (cut-name (serialize_bytes pair.0) (serialize_bytes pair.1)
+      (no_equals (serialize_bytes pair.0) apart))
+    ∙ (λ j. [ (text-serialize pair.0 name j, text-serialize pair.1 value j) ])
+  where
+    as_text : Pair → Pair
+    as_text pair = (text pair.0, text pair.1)
+    all : List ℕ
+    all = serialize_bytes pair.0 ++ [ 61 ] ++ serialize_bytes pair.1
+    apart : Each IsApart (serialize_bytes pair.0)
+    apart = serialize-apart pair.0 (utf8-bytes pair.0 name)
+    no_and : Each (λ c. eqb c 38 ≡ false) all
+    no_and =
+        each-append (λ c. eqb c 38 ≡ false) (serialize_bytes pair.0 ++ [ 61 ]) (serialize_bytes pair.1)
+          (each-append (λ c. eqb c 38 ≡ false) (serialize_bytes pair.0) [ 61 ] (no_ands (serialize_bytes pair.0) apart)
+            (refl, tt))
+          (no_ands (serialize_bytes pair.1) (serialize-apart pair.1 (utf8-bytes pair.1 value)))
+    some : (front : List ℕ) → front ++ [ 61 ] ++ serialize_bytes pair.1 ≢ []
+    some [] same = cc only same
+    some (_ ∷ _) same = cc only same
+
+-- A pair that is added is the last one that is read. The form may have anything in it before.
+pub parse-add_pair : (output : List ℕ) (pair : Pair) → AreText pair
+    → parse (add_pair output pair) ≡ parse output ++ [ pair ]
+parse-add_pair [] pair texts = one_pair pair texts
+parse-add_pair (c ∷ rest) pair texts =
+    ap parse (shape (c ∷ rest) (serialize_bytes pair.0) (serialize_bytes pair.1))
+    ∙ parse-append (c ∷ rest) (serialize_bytes pair.0 ++ [ 61 ] ++ serialize_bytes pair.1)
+    ∙ ap (λ it. parse (c ∷ rest) ++ it) (one_pair pair texts)
+  where
+    shape : (output name value : List ℕ)
+        → output ++ [ 38 ] ++ name ++ [ 61 ] ++ value ≡ output ++ [ 38 ] ++ (name ++ [ 61 ] ++ value)
+    shape output name value =
+        append_assoc (output ++ [ 38 ] ++ name) [ 61 ] value
+        ∙ append_assoc (output ++ [ 38 ]) name ([ 61 ] ++ value)
+        ∙ ap (λ it. output ++ [ 38 ] ++ it) (sym (append_assoc name [ 61 ] value))
+
+-- The same for some pairs after each other
+pub parse-add_pairs : (output : List ℕ) (pairs : List Pair) → Each AreText pairs
+    → parse (foldl add_pair output pairs) ≡ parse output ++ pairs
+parse-add_pairs output [] _ = sym (append-nil (parse output))
+parse-add_pairs output (pair ∷ pairs) (here, later) =
+    parse-add_pairs (add_pair output pair) pairs later
+    ∙ ap (λ it. it ++ pairs) (parse-add_pair output pair here)
+    ∙ append_assoc (parse output) [ pair ] pairs
+
+-- What is serialized parses back to the same pairs.
+pub parse-serialize : (pairs : List Pair) → Each AreText pairs → parse (serialize pairs) ≡ pairs
+parse-serialize pairs texts = parse-add_pairs [] pairs texts
+
+one_name : (c : ℕ) (rest : List ℕ) → IsUtf8 (c ∷ rest) → parse (serialize_bytes (c ∷ rest)) ≡ [ (c ∷ rest, []) ]
+one_name c rest valid =
+    ap (λ parts. map as_text (cut_all parts)) (split-one all (no_ands all apart))
+    ∙ ap (map as_text) (cut_all-one all some)
+    ∙ ap (λ it. [ as_text it ]) (cut-no_value all (no_equals all apart))
+    ∙ (λ j. [ (text-serialize (c ∷ rest) valid j, []) ])
+  where
+    as_text : Pair → Pair
+    as_text pair = (text pair.0, text pair.1)
+    all : List ℕ
+    all = serialize_bytes (c ∷ rest)
+    apart : Each IsApart all
+    apart = serialize-apart (c ∷ rest) (utf8-bytes (c ∷ rest) valid)
+    some : all ≢ []
+    some = written c (λ it. it ++ serialize_bytes rest ≢ []) (λ _ same. cc only same) (λ _ same. cc only same)
+      (λ same. cc only same)
+
+-- A name without a `=` has an empty value, and an empty one isn't a pair at all.
+pub parse-add_name : (output name : List ℕ) → IsUtf8 name → name ≢ []
+    → parse (add_name output name) ≡ parse output ++ [ (name, []) ]
+parse-add_name output [] _ some_are = absurd (some_are refl)
+parse-add_name [] (c ∷ rest) valid _ = one_name c rest valid
+parse-add_name (o ∷ others) (c ∷ rest) valid _ =
+    parse-append (o ∷ others) (serialize_bytes (c ∷ rest))
+    ∙ ap (λ it. parse (o ∷ others) ++ it) (one_name c rest valid)

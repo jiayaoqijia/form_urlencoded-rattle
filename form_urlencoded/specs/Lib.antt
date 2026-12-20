@@ -1,0 +1,24 @@
+-- Copyright 2026 The form_urlencoded-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the contracts mean. `Form` follows the URL standard, with `Percent` and `Utf8` for what it uses.
+
+mod specs where
+
+mod Examples
+pub mod Form
+pub mod Laws
+pub mod Percent
+-- A reader of the contracts can skip most of `Steps`.
+pub mod Steps
+pub mod Utf8
+
+pub from Rattle.core.specs.Text.Utf8 use IsUtf8
+pub from Rattle.core.specs.Numbers.Simd use bools
+pub use Rattle.core.specs.Traits.Iterator as iter
+pub from Prim.Native.Nat use min
+pub from std.List use map
+pub from Rattle.form_urlencoded.specs.Form use *
+unfoldable pub from Rattle.form_urlencoded.specs.Percent use *
+pub from Rattle.form_urlencoded.specs.Steps use *
+pub from Rattle.form_urlencoded.specs.Utf8 use *

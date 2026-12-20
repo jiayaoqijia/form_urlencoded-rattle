@@ -1,0 +1,126 @@
+// Copyright 2026 The form_urlencoded-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Finding the pairs in a form, and reading a name or a value.
+
+use crate::scan::{self, Either};
+use std::borrow::{Cow, CowStr};
+
+/// What each character stands for as a digit, or 16 if it isn't one.
+const VALUES: [u8; 256] = [
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+     0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 16, 16, 16, 16, 16, 16,
+    16, 10, 11, 12, 13, 14, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 10, 11, 12, 13, 14, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+];
+
+#[inline(always)]
+fn value(c: u8) -> u8
+    ensures { result ≡ specs.value c }
+{
+    VALUES[c as usize]
+}
+
+/// The first pair as it is written, and what is after it and its `&`.
+#[inline(always)]
+pub(crate) fn next_pair(input: &[u8]) -> Option<(&[u8], &[u8], &[u8])>
+    ensures { specs.IsNextPair input.now result }
+{
+    let mut input = input;
+    while let [b'&', rest @ ..] = input {
+        input = rest;
+    }
+    if input.is_empty() {
+        return None;
+    }
+
+    let end = scan::run(Either::<b'&', b'='>, input, 0);
+    let (name, rest) = input.split_at(end);
+    let [separator, rest @ ..] = rest else {
+        return Some((name, &[], &[]));
+    };
+    if *separator == b'&' {
+        return Some((name, &[], rest));
+    }
+
+    let end = scan::run(Either::<b'&', b'&'>, rest, 0);
+    let (value, rest) = rest.split_at(end);
+    let rest = match rest {
+        [_, rest @ ..] => rest,
+        [] => rest,
+    };
+    Some((name, value, rest))
+}
+
+/// What a name or a value stands for.
+#[inline]
+pub(crate) fn text(part: &[u8]) -> CowStr<'_>
+    ensures { specs.IsText part.now result }
+{
+    let i = scan::run(Either::<b'+', b'%'>, part, 0);
+    if i < part.len() {
+        let bytes = decode(part, i);
+        if bytes.as_slice() != part {
+            return match String::from_utf8(bytes) {
+                Ok(text) => Cow::Owned(text),
+                Err(error) => Cow::Owned(with_replacements(error.as_bytes())),
+            };
+        }
+    }
+    match std::str::from_utf8(part) {
+        Ok(text) => Cow::Borrowed(text),
+        Err(_) => Cow::Owned(with_replacements(part)),
+    }
+}
+
+/// The bytes of a name or a value, in which the first `+` or `%` is at `same`.
+fn decode(part: &[u8], same: usize) -> Vec<u8>
+    requires { same ≡ specs.run (specs.is_either 43 37) part.now }
+    ensures { result ≡ specs.decode (specs.spaced part.now) }
+{
+    let mut bytes: Vec<u8> = Vec::with_capacity(part.len());
+    let (front, rest) = part.split_at(same);
+    bytes.extend_from_slice(front);
+    let mut rest = rest;
+    while let [c, after @ ..] = rest {
+        rest = after;
+        if *c == b'%' {
+            if let [high, low, after @ ..] = rest {
+                let (high, low) = (value(*high), value(*low));
+                if high < 16 && low < 16 {
+                    bytes.push(16 * high + low);
+                    rest = after;
+                    continue;
+                }
+            }
+        }
+        bytes.push(if *c == b'+' { b' ' } else { *c });
+    }
+    bytes
+}
+
+/// The bytes as text, with U+FFFD for each error.
+fn with_replacements(bytes: &[u8]) -> String
+    ensures { result ≡ specs.utf8_text bytes.now }
+{
+    let mut text = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        if !chunk.invalid().is_empty() {
+            text.push('\u{fffd}');
+        }
+    }
+    text
+}

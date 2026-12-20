@@ -1,0 +1,32 @@
+-- Copyright 2026 The form_urlencoded-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Traits.Iterator use collects_all
+from Rattle.core.specs.Traits.Iterator use Lifted
+from Rattle.example.crate.needs use fields-returns-goal, received-returns-goal
+from Rattle.example.specs use ascii
+from Rattle.form_urlencoded.specs use YieldsOwned, parse
+from Rattle.form_urlencoded.specs.Laws use comes_back, owned_in_turn
+from std.List use [], ◌∷◌
+from std.Path use ap, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+-- What `collect` gets from the iterator are all the pairs.
+pub fields-returns {𝓁} : fields-returns-goal {𝓁}
+fields-returns known =
+    owned_in_turn known.into_owned.result known.collect.result
+      (collects_all (Lifted YieldsOwned) known.into_owned.result known.collect.result known.collect.ensures.value)
+    ∙ ap parse (known.into_owned.ensures.value ∙ known.parse.ensures.value ∙ known.as_bytes.ensures.same)
+
+-- What a form is made of is read back, if it's valid UTF-8. `append_pair` says that it is.
+pub received-returns {𝓁} : received-returns-goal {𝓁}
+received-returns known =
+    known.fields.ensures.value
+    ∙ ap parse (known.deref.ensures.value ∙ known.search.ensures.value)
+    ∙ comes_back [ (ascii "q", known.args.words.now), (ascii "page", known.args.page.now) ]
+      known.search.ensures.are_text

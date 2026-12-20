@@ -1,0 +1,81 @@
+-- Copyright 2026 The form_urlencoded-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The syntax `application/x-www-form-urlencoded`, as in the URL standard, https://url.spec.whatwg.org/#urlencoded-parsing
+-- and https://url.spec.whatwg.org/#urlencoded-serializing
+--
+-- A byte is a number below 256, and a text is the list of its bytes in UTF-8.
+
+from Prim.Native.Nat use ℕ
+from Rattle.form_urlencoded.specs.Percent use decode, escape
+from Rattle.form_urlencoded.specs.Utf8 use utf8_text
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, ◌&&◌, ◌||◌
+from std.List use List, foldl, map, [], ◌++◌, ◌∷◌
+
+-- A name and its value
+abbrev pub Pair : Type 0
+Pair = List ℕ × List ℕ
+
+-- ---- Parsing
+
+abbrev pub put_first : ℕ → List (List ℕ) → List (List ℕ)
+put_first c [] = [ [ c ] ]
+put_first c (part ∷ parts) = (c ∷ part) ∷ parts
+
+-- The parts between the `&`
+abbrev pub split : List ℕ → List (List ℕ)
+split [] = [ [] ]
+split (c ∷ rest) = cond (eqb c 38) ([] ∷ split rest) (put_first c (split rest))
+
+-- What is before the first `=`, and what is after it. Without a `=`, all of it is the name.
+abbrev pub cut : List ℕ → Pair
+cut [] = ([], [])
+cut (c ∷ rest) = cond (eqb c 61) ([], rest) (c ∷ (cut rest).0, (cut rest).1)
+
+-- Each `+` as a space
+abbrev pub spaced : List ℕ → List ℕ
+spaced = map (λ c. cond (eqb c 43) 32 c)
+
+abbrev pub text : List ℕ → List ℕ
+text part = utf8_text (decode (spaced part))
+
+-- The pairs as they are written, without the empty parts
+abbrev pub cut_all : List (List ℕ) → List Pair
+cut_all [] = []
+cut_all ([] ∷ parts) = cut_all parts
+cut_all ((c ∷ part) ∷ parts) = cut (c ∷ part) ∷ cut_all parts
+
+abbrev pub parse : List ℕ → List Pair
+parse input = map (λ pair. (text pair.0, text pair.1)) (cut_all (split input))
+
+-- ---- Serializing
+
+-- Letters, digits and `*`, `-`, `.`, `_`
+abbrev pub is_unchanged : ℕ → Bool
+is_unchanged c =
+    (leb 48 c && leb c 57) || (leb 65 c && leb c 90) || (leb 97 c && leb c 122)
+    || eqb c 42 || eqb c 45 || eqb c 46 || eqb c 95
+
+abbrev pub serialize_byte : ℕ → List ℕ
+serialize_byte c = cond (eqb c 32) [ 43 ] (cond (is_unchanged c) [ c ] (escape c))
+
+abbrev pub serialize_bytes : List ℕ → List ℕ
+serialize_bytes [] = []
+serialize_bytes (c ∷ rest) = serialize_byte c ++ serialize_bytes rest
+
+-- A `&` after the pairs that are there already, if there is anything
+abbrev pub separator : (output : List ℕ) → List ℕ
+separator [] = []
+separator (_ ∷ _) = [ 38 ]
+
+abbrev pub add_pair : (output : List ℕ) → Pair → List ℕ
+add_pair output pair =
+    output ++ separator output ++ serialize_bytes pair.0 ++ [ 61 ] ++ serialize_bytes pair.1
+
+abbrev pub serialize : List Pair → List ℕ
+serialize pairs = foldl add_pair [] pairs
+
+-- A name without a `=`, which the standard's serializer doesn't write
+abbrev pub add_name : (output name : List ℕ) → List ℕ
+add_name output name = output ++ separator output ++ serialize_bytes name

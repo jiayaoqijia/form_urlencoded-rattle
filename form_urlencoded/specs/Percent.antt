@@ -1,0 +1,38 @@
+-- Copyright 2026 The form_urlencoded-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Percent-encoding as in the URL standard, https://url.spec.whatwg.org/#percent-encoded-bytes
+--
+-- This is from percent-encoding-rattle, by the same authors. A byte is a number below 256, and a text is the list of
+-- its bytes.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+
+-- 0 to 9 are `0` to `9`, and 10 to 15 are `A` to `F`.
+unfoldable pub digit : ℕ → ℕ
+digit v = cond (ltb v 10) (48 + v) (55 + v)
+
+-- `%` and two digits, of which the one for the byte's high half comes first.
+abbrev pub escape : ℕ → List ℕ
+escape byte = [ 37, digit (byte / 16), digit (byte % 16) ]
+
+-- What a digit stands for, in either case. It is 16 for every other character.
+unfoldable pub value : ℕ → ℕ
+value c =
+    cond (leb 48 c && leb c 57) (c - 48)
+      (cond (leb 65 c && leb c 70) (c - 55)
+        (cond (leb 97 c && leb c 102) (c - 87) 16))
+
+abbrev pub is_escape : (c high low : ℕ) → Bool
+is_escape c high low = eqb c 37 && (ltb (value high) 16 && ltb (value low) 16)
+
+-- A `%` that two digits don't follow stays as it is, and so does every other character.
+abbrev pub decode : List ℕ → List ℕ
+decode [] = []
+decode (c ∷ []) = [ c ]
+decode (c ∷ d ∷ []) = [ c, d ]
+decode (c ∷ high ∷ low ∷ rest) =
+    cond (is_escape c high low) ((value high * 16 + value low) ∷ decode rest) (c ∷ decode (high ∷ low ∷ rest))

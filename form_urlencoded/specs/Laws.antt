@@ -1,0 +1,122 @@
+-- Copyright 2026 The form_urlencoded-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What follows for callers.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.core.specs.Traits.Iterator use Drains, Lifted
+from Rattle.form_urlencoded.specs.Form use Pair, add_name, add_pair, parse, serialize, serialize_bytes, spaced, text
+from Rattle.form_urlencoded.specs.Laws.Form use
+    AreBytes, parse-add_name, parse-add_pairs, parse-serialize, serialize-append, serialize-ascii, text-serialize
+from Rattle.form_urlencoded.specs.Laws.Utf8 use read-valid
+from Rattle.form_urlencoded.specs.Percent use decode
+from Rattle.form_urlencoded.specs.Steps use
+    AreText, Each, IsText, YieldsOwned, YieldsPair, YieldsPiece, piece_length, with_pairs
+from Rattle.std.types use borrow-cow-Cow as Cow
+from RattleOwnership.References use RefValue
+from native.List use drop, drop_left, length, length-append, length-take_of_le, take, take-append-drop, take_left
+from std.List use List, foldl, map, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+pub mod Form
+pub mod Percent
+pub mod Utf8
+
+-- ---- A form comes back
+
+-- What is serialized is parsed back, whatever text the names and values have.
+pub comes_back : (pairs : List Pair) → Each AreText pairs → parse (serialize pairs) ≡ pairs
+comes_back = parse-serialize
+
+-- Pairs that are added to a form come after its own.
+pub come_after : (form : List ℕ) (pairs : List Pair) → Each AreText pairs
+    → parse (foldl add_pair form pairs) ≡ parse form ++ pairs
+come_after = parse-add_pairs
+
+-- A name without a `=` comes back with an empty value, unless it's empty.
+pub name_comes_back : (form name : List ℕ) → IsUtf8 name → name ≢ []
+    → parse (add_name form name) ≡ parse form ++ [ (name, []) ]
+name_comes_back = parse-add_name
+
+-- One name or value
+pub text_comes_back : (bytes : List ℕ) → IsUtf8 bytes → text (serialize_bytes bytes) ≡ bytes
+text_comes_back = text-serialize
+
+-- ---- What the results are
+
+-- Every name and every value is valid UTF-8, whatever the input is.
+pub is_text : (part : List ℕ) → IsUtf8 (text part)
+is_text part = read-valid [] (decode (spaced part))
+
+-- What is written is ASCII.
+pub is_ascii : (bytes : List ℕ) → AreBytes bytes → Each (λ c. c < 128) (serialize_bytes bytes)
+is_ascii = serialize-ascii
+
+-- ---- The iterators
+
+-- What `parse` gives in turn, as it is in the contents of the `Cow`s, is all the pairs.
+abbrev pub contents : Cow (RefValue (List ℕ)) (List ℕ) → List ℕ
+contents (Cow.Borrowed it) = it.now
+contents (Cow.Owned it) = it
+
+abbrev pub both : Cow (RefValue (List ℕ)) (List ℕ) × Cow (RefValue (List ℕ)) (List ℕ) → Pair
+both item = (contents item.0, contents item.1)
+
+contents-are : (part : List ℕ) (it : Cow (RefValue (List ℕ)) (List ℕ)) → IsText part it → contents it ≡ text part
+contents-are part (Cow.Borrowed it) (same, is) = is ∙ sym same
+contents-are part (Cow.Owned it) (_, is) = is
+
+pub pairs_in_turn {ℓ}
+    : (input : List ℕ) (items : List (Cow (RefValue (List ℕ)) (List ℕ) × Cow (RefValue (List ℕ)) (List ℕ)))
+    → Drains (Lifted {ℓ} YieldsPair) input items
+    → map both items ≡ parse input
+pairs_in_turn input [] (_, step) = sym step.lower.0
+pairs_in_turn input (item ∷ items) (next, step, others) =
+    let (pair, first, name, value) = step.lower in
+      (λ j. (contents-are pair.0 item.0 name j, contents-are pair.1 item.1 value j) ∷ pairs_in_turn next items others j)
+      ∙ ap (map (λ (pair : Pair). (text pair.0, text pair.1))) (sym first.0)
+
+pub owned_in_turn {ℓ} : (input : List ℕ) (pairs : List Pair) → Drains (Lifted {ℓ} YieldsOwned) input pairs
+    → pairs ≡ parse input
+owned_in_turn input [] (_, step) = sym step.lower.0
+owned_in_turn input (pair ∷ pairs) (next, step, others) =
+    ap (λ it. pair ∷ it) (owned_in_turn next pairs others) ∙ sym step.lower.0
+
+-- The pieces of `byte_serialize` make up the text.
+abbrev pub joined : List (RefValue (List ℕ)) → List ℕ
+joined [] = []
+joined (piece ∷ rest) = piece.now ++ joined rest
+
+pub pieces_in_turn {ℓ} : (bytes : List ℕ) (pieces : List (RefValue (List ℕ)))
+    → Drains (Lifted {ℓ} YieldsPiece) bytes pieces
+    → joined pieces ≡ serialize_bytes bytes
+pieces_in_turn bytes [] (_, step) = ap serialize_bytes (sym step.lower.0)
+pieces_in_turn bytes (piece ∷ pieces) (next, step, others) =
+    let n = piece_length bytes in
+      (λ j. step.lower.1 j ++ (pieces_in_turn next pieces others ∙ ap serialize_bytes step.lower.2) j)
+      ∙ sym (serialize-append (take n bytes) (drop n bytes))
+      ∙ ap serialize_bytes (take-append-drop n bytes)
+
+-- ---- A form that starts somewhere in a text
+
+-- What is before the form stays, and the form becomes what the standard's serializer makes of it.
+pub starts_there : (start : ℕ) (pairs : List Pair) (text : List ℕ) → start ≤ length text
+    → with_pairs start pairs text ≡ take start text ++ foldl add_pair (drop start text) pairs
+starts_there start [] text _ = sym (take-append-drop start text)
+starts_there start (pair ∷ pairs) text fits =
+    let front : List ℕ = take start text in
+    let form : List ℕ = add_pair (drop start text) pair in
+    let size : length front ≡ start = length-take_of_le start text fits in
+      starts_there start pairs (front ++ form) (omega only (length-append front form, size))
+      ∙ (λ j. cut-front front form start size j ++ foldl add_pair (cut-back front form start size j) pairs)
+  where
+    cut-front : (front form : List ℕ) (n : ℕ) → length front ≡ n → take n (front ++ form) ≡ front
+    cut-front front form n is = ap (λ n. take n (front ++ form)) (sym is) ∙ take_left front form
+    cut-back : (front form : List ℕ) (n : ℕ) → length front ≡ n → drop n (front ++ form) ≡ form
+    cut-back front form n is = ap (λ n. drop n (front ++ form)) (sym is) ∙ drop_left front form
+
+-- So a new form is that of the standard.
+pub new_form : (pairs : List Pair) → with_pairs 0 pairs [] ≡ serialize pairs
+new_form pairs = starts_there 0 pairs [] omega

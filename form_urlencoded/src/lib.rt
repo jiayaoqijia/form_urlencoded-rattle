@@ -1,0 +1,134 @@
+// Copyright 2026 The form_urlencoded-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The syntax `application/x-www-form-urlencoded`, which HTML forms and query strings have, with the interface of the
+//! Rust crate `form_urlencoded`.
+//!
+//! `specs/Form.antt` says which pairs a text has, and which text some pairs have. The contracts say that each function
+//! here gives exactly that, and `specs/Laws.antt` has what follows for callers.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod read;
+mod scan;
+mod serializer;
+mod write;
+
+use std::borrow::CowStr;
+use std::marker::Model;
+
+pub use serializer::{AsPair, Serializer, Target};
+
+// ---- Parsing
+
+/// The names and values of a form, in order. For a `str`, use `parse(input.as_bytes())`.
+///
+/// A `+` is a space, and `%` with two hexadecimal digits is a byte. What isn't UTF-8 then becomes U+FFFD.
+#[inline]
+pub fn parse(input: &[u8]) -> Parse<'_>
+    ensures { result ≡ input.now }
+{
+    Parse { input }
+}
+
+/// The pairs of a form. A contract sees the bytes that are left.
+#[derive(Clone, Copy)]
+pub struct Parse<'a> {
+    input: &'a [u8],
+}
+
+impl<'a> Model for Parse<'a> {
+    ghost Value = { List ℕ };
+    ghost Parse = { λ input. input.now };
+}
+
+impl<'a> Iterator for Parse<'a> {
+    /// The name and the value. Each is borrowed exactly if it's the same as in the input.
+    type Item = (CowStr<'a>, CowStr<'a>);
+
+    ghost next_gives = { specs.iter.Lifted specs.YieldsPair };
+    ghost remaining = { specs.pairs_left };
+
+    #[inline]
+    fn next(&mut self) -> Option<(CowStr<'a>, CowStr<'a>)> {
+        let (name, value, rest) = read::next_pair(self.input)?;
+        self.input = rest;
+        Some((read::text(name), read::text(value)))
+    }
+}
+
+impl<'a> Parse<'a> {
+    /// The same pairs, as `String`s.
+    #[inline]
+    pub fn into_owned(self) -> ParseIntoOwned<'a>
+        ensures { result ≡ self }
+    {
+        ParseIntoOwned { inner: self }
+    }
+}
+
+/// The pairs of a form as `String`s. A contract sees the bytes that are left.
+#[derive(Drop)]
+pub struct ParseIntoOwned<'a> {
+    inner: Parse<'a>,
+}
+
+impl<'a> Model for ParseIntoOwned<'a> {
+    ghost Value = { List ℕ };
+    ghost ParseIntoOwned = { λ inner. inner };
+}
+
+impl Iterator for ParseIntoOwned<'_> {
+    type Item = (String, String);
+
+    ghost next_gives = { specs.iter.Lifted specs.YieldsOwned };
+    ghost remaining = { specs.owned_left };
+
+    #[inline]
+    fn next(&mut self) -> Option<(String, String)> {
+        let (name, value) = self.inner.next()?;
+        Some((name.into_owned(), value.into_owned()))
+    }
+}
+
+// ---- Serializing
+
+/// The bytes as they are in a form, in pieces: letters, digits, `*`, `-`, `.` and `_` stay, a space is `+`, and every
+/// other byte is `%` and two digits.
+#[inline]
+pub fn byte_serialize(input: &[u8]) -> ByteSerialize<'_>
+    ensures { result ≡ input.now }
+{
+    ByteSerialize { bytes: input }
+}
+
+/// What `byte_serialize` gives. A contract sees the bytes that are left.
+#[derive(Debug, Drop)]
+pub struct ByteSerialize<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> Model for ByteSerialize<'a> {
+    ghost Value = { List ℕ };
+    ghost ByteSerialize = { λ bytes. bytes.now };
+}
+
+impl<'a> Iterator for ByteSerialize<'a> {
+    type Item = &'a str;
+
+    ghost next_gives = { specs.iter.Lifted specs.YieldsPiece };
+    ghost remaining = { specs.pieces_left };
+
+    #[inline]
+    fn next(&mut self) -> Option<&'a str> {
+        let (piece, rest) = write::next_piece(self.bytes)?;
+        self.bytes = rest;
+        Some(piece)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.bytes.is_empty() { (0, Some(0)) } else { (1, Some(self.bytes.len())) }
+    }
+}

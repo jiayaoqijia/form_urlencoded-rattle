@@ -1,0 +1,124 @@
+-- Copyright 2026 The form_urlencoded-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The definitions at some values, which the proof checker computes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.form_urlencoded.specs.Form use is_unchanged, parse, serialize, text
+from Rattle.form_urlencoded.specs.Percent use digit, value
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- ---- Which bytes are written as they are
+
+-- The URL standard says it by sets of characters that are percent-encoded, each with more than the one before:
+-- https://url.spec.whatwg.org/#percent-encoded-bytes
+abbrev has : List ℕ → ℕ → Bool
+has [] _ = false
+has (x ∷ rest) c = eqb c x || has rest c
+
+abbrev c0_control : ℕ → Bool
+c0_control c = leb c 0x1f || ltb 0x7e c
+
+-- A space and `"`, `#`, `<`, `>`
+abbrev query : ℕ → Bool
+query c = c0_control c || has [ 32, 34, 35, 60, 62 ] c
+
+-- `?`, `^`, a backtick, `{`, `}`
+abbrev path : ℕ → Bool
+path c = query c || has [ 63, 94, 96, 123, 125 ] c
+
+-- `/`, `:`, `;`, `=`, `@`, `[`, `\`, `]`, `|`
+abbrev userinfo : ℕ → Bool
+userinfo c = path c || has [ 47, 58, 59, 61, 64, 91, 92, 93, 124 ] c
+
+-- `$`, `%`, `&`, `+`, `,`
+abbrev component : ℕ → Bool
+component c = userinfo c || has [ 36, 37, 38, 43, 44 ] c
+
+-- `!`, `'`, `(`, `)`, `~`
+abbrev pub is_encoded : ℕ → Bool
+is_encoded c = component c || has [ 33, 39, 40, 41, 126 ] c
+
+every : ℕ → (ℕ → Bool) → Bool
+every zero _ = true
+every (suc n) test = cond (test n) (every n test) false
+
+every_is : (n : ℕ) (test : ℕ → Bool) (i : ℕ) → every n test ≡ true → i < n → test i ≡ true
+unfolding every
+every_is zero test i _ below = absurd omega
+every_is (suc n) test i fine below =
+    let here : test n ≡ true = grind_qf only fine in
+    let others : every n test ≡ true = grind_qf only fine in
+    let cases : (i ≡ n) ⊎ (i < n) = omega in
+    elim cases [ inl same ↦ ap test same ∙ here | inr less ↦ every_is n test i others less ]
+
+same : Bool → Bool → Bool
+same a b = cond a b (not b)
+
+same-is : (a b : Bool) → same a b ≡ true → a ≡ b
+unfolding same
+same-is a b is = grind_qf
+
+all_bytes : every 256 (λ c. same (is_unchanged c) (not (is_encoded c))) ≡ true
+unfolding every same
+all_bytes = refl
+
+-- `is_unchanged` is the rest.
+pub is_the_rest : (c : ℕ) → c < 256 → is_unchanged c ≡ not (is_encoded c)
+is_the_rest c small =
+    same-is (is_unchanged c) (not (is_encoded c))
+      (every_is 256 (λ c. same (is_unchanged c) (not (is_encoded c))) c all_bytes small)
+
+-- ---- Forms
+
+-- a=b&c
+pair_and_name : parse [ 97, 61, 98, 38, 99 ] ≡ [ ([ 97 ], [ 98 ]), ([ 99 ], []) ]
+unfolding value
+pair_and_name = refl
+
+-- Nothing is between two `&`, and a second `=` belongs to the value: &&a==&
+empty_parts : parse [ 38, 38, 97, 61, 61, 38 ] ≡ [ ([ 97 ], [ 61 ]) ]
+unfolding value
+empty_parts = refl
+
+-- A `;` separates nothing: a;b=c
+semicolon : parse [ 97, 59, 98, 61, 99 ] ≡ [ ([ 97, 59, 98 ], [ 99 ]) ]
+unfolding value
+semicolon = refl
+
+-- A `=` alone is a pair with no name and no value.
+only_equals : parse [ 61 ] ≡ [ ([], []) ]
+unfolding value
+only_equals = refl
+
+-- a+%2b%zz% is `a +%zz%`.
+escapes : text [ 97, 43, 37, 50, 98, 37, 122, 122, 37 ] ≡ [ 97, 32, 43, 37, 122, 122, 37 ]
+unfolding value
+escapes = refl
+
+-- %E6%9D is the start of a character. One U+FFFD takes its place, and the `a` after it stays.
+broken : text [ 37, 69, 54, 37, 57, 68, 97 ] ≡ [ 0xef, 0xbf, 0xbd, 97 ]
+unfolding value
+broken = refl
+
+-- A byte-order mark stays: %EF%BB%BF
+mark : text [ 37, 69, 70, 37, 66, 66, 37, 66, 70 ] ≡ [ 0xef, 0xbb, 0xbf ]
+unfolding value
+mark = refl
+
+-- foo=bar & baz, saison=Été+hiver gives foo=bar+%26+baz&saison=%C3%89t%C3%A9%2Bhiver.
+written : serialize
+    [
+      ([ 102, 111, 111 ], [ 98, 97, 114, 32, 38, 32, 98, 97, 122 ]),
+      ([ 115, 97, 105, 115, 111, 110 ], [ 0xc3, 0x89, 116, 0xc3, 0xa9, 43, 104, 105, 118, 101, 114 ])
+    ]
+    ≡ [
+      102, 111, 111, 61, 98, 97, 114, 43, 37, 50, 54, 43, 98, 97, 122, 38, 115, 97, 105, 115, 111, 110, 61, 37, 67, 51,
+      37, 56, 57, 116, 37, 67, 51, 37, 65, 57, 37, 50, 66, 104, 105, 118, 101, 114
+    ]
+unfolding digit
+written = refl

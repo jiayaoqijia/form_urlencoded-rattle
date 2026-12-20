@@ -1,0 +1,15 @@
+-- Copyright 2026 The form_urlencoded-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from Prim.Native.Char use code
+from Prim.Native.Nat use ℕ
+use Prim.Native.String as string
+from Prim.Native.String use String
+from std.List use List, [], ◌∷◌
+
+pub from Rattle.form_urlencoded.specs use AreText, Each, parse, serialize
+
+-- The characters of an ASCII text
+abbrev pub ascii : String → List ℕ
+ascii string.[] = []
+ascii (c string.∷ rest) = code c ∷ ascii rest
